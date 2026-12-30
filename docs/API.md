@@ -78,6 +78,7 @@
 | POST | `/api/v1/sniffer/start` | 启动 nRF52840 空口 BLE 抓包（自动探测串口，支持全信道扫描或跟踪指定 MAC，输出 Wireshark 兼容 `.pcap`） |
 | POST | `/api/v1/sniffer/stop` | 停止运行中的空口 BLE 抓包并写入元数据 |
 | GET | `/api/v1/sniffer/log` | 获取空口 Sniffer 日志尾部 |
+| GET | `/api/v1/sniffer/feed` | 增量获取实时解码并清洗后的空口报文流与活跃设备雷达（支持 `after`、`hide_crc_err`、`min_rssi`、`category`、`hide_unnamed`、`q`、`limit`） |
 | GET | `/api/v1/sniffer/captures` | 列出已保存的 `ota-*.pcap` 空口抓包文件 |
 | GET | `/api/v1/sniffer/captures/{id}/download` | 下载 `.pcap`（`LINKTYPE_NORDIC_BLE = 272`） |
 | DELETE | `/api/v1/sniffer/captures/{id}` | 删除指定空口抓包（运行中拒绝 `409`） |

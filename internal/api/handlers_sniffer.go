@@ -6,10 +6,42 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/addxemmm/bluetooth-test-tool/internal/bluetooth"
 )
+
+func (s *Server) handleSnifferFeed(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	flt := bluetooth.SnifferFeedFilter{
+		HideCRCErr: true,
+		Category:   q.Get("category"),
+		Query:      q.Get("q"),
+	}
+	if v := strings.TrimSpace(q.Get("after")); v != "" {
+		if n, err := strconv.ParseUint(v, 10, 64); err == nil {
+			flt.After = n
+		}
+	}
+	if v := strings.ToLower(strings.TrimSpace(q.Get("hide_crc_err"))); v == "0" || v == "false" {
+		flt.HideCRCErr = false
+	}
+	if v := strings.ToLower(strings.TrimSpace(q.Get("hide_unnamed"))); v == "1" || v == "true" {
+		flt.HideUnnamed = true
+	}
+	if v := strings.TrimSpace(q.Get("min_rssi")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n < 0 {
+			flt.MinRSSI = n
+		}
+	}
+	if v := strings.TrimSpace(q.Get("limit")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			flt.Limit = n
+		}
+	}
+	writeJSON(w, http.StatusOK, s.bt.SnifferFeed(flt))
+}
 
 func (s *Server) handleSnifferStatus(w http.ResponseWriter, r *http.Request) {
 	_, err := s.runner.LookPath("tshark")

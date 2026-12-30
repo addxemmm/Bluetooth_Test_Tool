@@ -4,7 +4,7 @@ import { useRoute } from 'vue-router'
 import { api } from '../api.js'
 import { L } from '../i18n.js'
 import { toast, toastError } from '../toast.js'
-import { store, setTarget } from '../store.js'
+import { store, setTarget, exportJson, exportCsv } from '../store.js'
 import { formatBytes, fmtTime, MAC_RE } from '../format.js'
 import FileDropzone from '../components/FileDropzone.vue'
 import FindingsList from '../components/FindingsList.vue'
@@ -157,6 +157,24 @@ let prevSnifferRunning = false
 
 const snifferRunning = computed(() => Boolean(snifferInfo.value && snifferInfo.value.status && snifferInfo.value.status.running))
 const snifferStatus = computed(() => (snifferInfo.value && snifferInfo.value.status) || {})
+
+// Live cleaned packet stream & device radar state
+const liveFrames = ref([])
+const liveDevices = ref([])
+const liveLastSeq = ref(0)
+const liveTotalBuffered = ref(0)
+const livePaused = ref(false)
+const liveViewTab = ref('packets') // 'packets' | 'radar'
+const selectedLiveFrame = ref(null)
+const liveFilters = reactive({
+  hideCrcErr: true,
+  category: 'all', // all | key | connectable | att | smp | conn | adv
+  hideUnnamed: false,
+  minRssi: 0, // 0 = all, -60, -75, -85
+  query: '',
+})
+let feedInFlight = false
+let filterResetTimer = null
 const detectedSniffers = computed(() => {
   const local = (snifferInfo.value && Array.isArray(snifferInfo.value.sniffers) && snifferInfo.value.sniffers.length)
     ? snifferInfo.value.sniffers
@@ -255,6 +273,128 @@ async function loadOtaCaptures() {
   }
 }
 
+async function fetchLiveFeed(reset = false) {
+  if (feedInFlight && !reset) return
+  feedInFlight = true
+  try {
+    const res = await api.snifferFeed({
+      after: reset ? 0 : liveLastSeq.value,
+      hide_crc_err: liveFilters.hideCrcErr,
+      min_rssi: liveFilters.minRssi,
+      category: liveFilters.category,
+      hide_unnamed: liveFilters.hideUnnamed,
+      q: liveFilters.query.trim(),
+      limit: reset ? 250 : 120,
+    })
+    if (!res || typeof res !== 'object') return
+    if (res.status && typeof res.status === 'object') {
+      const wasRunning = prevSnifferRunning
+      const nowRunning = Boolean(res.status.running)
+      snifferInfo.value = { ...snifferInfo.value, status: res.status }
+      if (wasRunning && !nowRunning) {
+        await loadOtaCaptures()
+        if (res.status.capture_id) {
+          toast(L(`空口抓包已完成：${res.status.capture_id}`, `OTA capture finished: ${res.status.capture_id}`))
+        }
+      }
+      prevSnifferRunning = nowRunning
+    }
+    liveTotalBuffered.value = Number(res.total_buffered) || 0
+    if (Array.isArray(res.devices)) {
+      liveDevices.value = res.devices
+    }
+    const incoming = Array.isArray(res.frames) ? res.frames : []
+    if (reset) {
+      liveFrames.value = [...incoming].reverse()
+      liveLastSeq.value = Number(res.last_seq) || 0
+    } else if (incoming.length) {
+      const newestFirst = [...incoming].reverse()
+      const merged = [...newestFirst, ...liveFrames.value]
+      liveFrames.value = merged.length > 300 ? merged.slice(0, 300) : merged
+      liveLastSeq.value = Math.max(liveLastSeq.value, Number(res.last_seq) || 0)
+    } else {
+      liveLastSeq.value = Math.max(liveLastSeq.value, Number(res.last_seq) || 0)
+    }
+  } catch (_) {
+    // Keep last live state on transient poll error
+  } finally {
+    feedInFlight = false
+  }
+}
+
+function scheduleFilterReload() {
+  if (filterResetTimer) clearTimeout(filterResetTimer)
+  filterResetTimer = setTimeout(() => {
+    fetchLiveFeed(true)
+  }, 150)
+}
+
+function clearLiveView() {
+  liveFrames.value = []
+  selectedLiveFrame.value = null
+}
+
+function filterByAddress(addr) {
+  if (!addr) return
+  liveFilters.query = addr
+  liveViewTab.value = 'packets'
+  fetchLiveFeed(true)
+}
+
+function exportLiveJson() {
+  exportJson(`ota-live-cleaned-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.json`, {
+    exported_at: new Date().toISOString(),
+    filters: { ...liveFilters },
+    status: snifferStatus.value,
+    devices: liveDevices.value,
+    frames: liveFrames.value,
+  })
+  toast(L('已导出清洗后的 JSON 数据', 'Exported cleaned JSON'))
+}
+
+function exportLiveCsv() {
+  const headers = ['seq', 'ts', 'channel', 'rssi', 'crc_ok', 'protocol', 'pdu', 'address', 'peer_address', 'name', 'vendor', 'repeat', 'summary', 'payload_hex']
+  const rows = liveFrames.value.map((f) => [
+    f.seq, f.ts, f.channel, f.rssi, f.crc_ok, f.protocol, f.pdu, f.address, f.peer_address, f.name, f.vendor, f.repeat, f.summary, f.payload_hex,
+  ])
+  exportCsv(`ota-live-cleaned-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.csv`, headers, rows)
+  toast(L('已导出清洗后的 CSV 数据', 'Exported cleaned CSV'))
+}
+
+function fmtShortTime(iso) {
+  if (!iso) return '—'
+  const idx = String(iso).indexOf('T')
+  if (idx < 0) return String(iso)
+  return String(iso).slice(idx + 1, idx + 13)
+}
+
+function formatHexSpaced(hex) {
+  if (!hex) return ''
+  return String(hex).toUpperCase().replace(/(..)/g, '$1 ').trim()
+}
+
+function liveProtocolClass(f) {
+  if (!f) return 'neutral'
+  if (f.category === 'smp') return 'danger'
+  if (f.category === 'att') return 'warning'
+  if (f.category === 'conn' || f.category === 'ctrl') return 'info'
+  return 'neutral'
+}
+
+function liveRowClasses(f) {
+  return {
+    'live-row-selected': selectedLiveFrame.value && selectedLiveFrame.value.seq === f.seq,
+    'live-row-smp': f.category === 'smp',
+    'live-row-highlight': f.highlight && f.category !== 'smp',
+    'live-row-crc-err': !f.crc_ok,
+  }
+}
+
+watch(() => [liveFilters.hideCrcErr, liveFilters.category, liveFilters.hideUnnamed, liveFilters.minRssi], () => {
+  fetchLiveFeed(true)
+})
+watch(() => liveFilters.query, scheduleFilterReload)
+
 async function startSnifferCapture() {
   snifferError.value = ''
   if (snifferTargetError.value) {
@@ -276,6 +416,11 @@ async function startSnifferCapture() {
       label: otaForm.label.trim(),
     })
     snifferInfo.value = { ...snifferInfo.value, status: st }
+    liveFrames.value = []
+    liveDevices.value = []
+    liveLastSeq.value = 0
+    selectedLiveFrame.value = null
+    livePaused.value = false
     prevSnifferRunning = true
     toast(L(`空口抓包已启动（${st.port || 'auto'}）`, `OTA capture started (${st.port || 'auto'})`))
     await refreshSnifferLog()
@@ -386,19 +531,29 @@ function setAdvertiserAsTestTarget(adv) {
 
 function startSnifferPolling() {
   if (snifferPollTimer) return
+  let tick = 0
   snifferPollTimer = setInterval(async () => {
     if (typeof document !== 'undefined' && document.hidden) return
-    await refreshSniffer()
-    if (snifferRunning.value || prevSnifferRunning) {
+    tick++
+    if (!livePaused.value) {
+      await fetchLiveFeed(false)
+    } else if (tick % 3 === 0) {
+      await refreshSniffer()
+    }
+    if (tick % 4 === 0 && (snifferRunning.value || prevSnifferRunning)) {
       await refreshSnifferLog()
     }
-  }, 1500)
+  }, 500)
 }
 
 function stopSnifferPolling() {
   if (snifferPollTimer) {
     clearInterval(snifferPollTimer)
     snifferPollTimer = null
+  }
+  if (filterResetTimer) {
+    clearTimeout(filterResetTimer)
+    filterResetTimer = null
   }
 }
 
@@ -420,7 +575,7 @@ onMounted(async () => {
   const wanted = route.query.run_id ? String(route.query.run_id) : ''
   if (wanted) selectedRunId.value = wanted
 
-  await Promise.allSettled([loadRuns(), refreshSniffer(), refreshSnifferLog(), loadOtaCaptures()])
+  await Promise.allSettled([loadRuns(), refreshSniffer(), refreshSnifferLog(), loadOtaCaptures(), fetchLiveFeed(true)])
   prevSnifferRunning = snifferRunning.value
   if (snifferRunning.value) startSnifferPolling()
 
@@ -559,15 +714,21 @@ onUnmounted(stopSnifferPolling)
           <p class="mono small mono-wrap">{{ snifferError }}</p>
         </div>
 
-        <div v-if="snifferRunning || snifferStatus.packets > 0" class="metric-grid mt">
+        <div v-if="snifferRunning || snifferStatus.packets > 0" class="metric-grid five mt">
           <div class="card metric">
             <p class="metric-label">{{ L('已捕获空口帧', 'Captured frames') }}</p>
             <span class="metric-value">{{ snifferStatus.packets || 0 }}</span>
             <small>{{ formatBytes(snifferStatus.bytes || 0) }} · {{ snifferStatus.port || '—' }}</small>
           </div>
           <div class="card metric">
-            <p class="metric-label">{{ L('广播 / 数据包', 'Adv / Data PDUs') }}</p>
-            <span class="metric-value">{{ snifferStatus.adv_packets || 0 }} / {{ snifferStatus.data_packets || 0 }}</span>
+            <p class="metric-label">{{ L('实时帧率', 'Live rate') }}</p>
+            <span class="metric-value">{{ snifferStatus.pps || 0 }}</span>
+            <small>pkt/s</small>
+          </div>
+          <div class="card metric">
+            <p class="metric-label">{{ L('已折叠重复帧', 'Collapsed dups') }}</p>
+            <span class="metric-value">{{ snifferStatus.collapsed_dups || 0 }}</span>
+            <small>{{ L('广播去重降噪', 'Window dedup') }}</small>
           </div>
           <div class="card metric">
             <p class="metric-label">{{ L('CRC 通过率', 'CRC pass rate') }}</p>
@@ -577,10 +738,11 @@ onUnmounted(stopSnifferPolling)
           <div class="card metric">
             <p class="metric-label">{{ L('发现 BLE 设备', 'Unique BLE devices') }}</p>
             <span class="metric-value">{{ snifferStatus.unique_devices || 0 }}</span>
+            <small>{{ L('广播', 'Adv') }} {{ snifferStatus.adv_packets || 0 }} · {{ L('数据', 'Data') }} {{ snifferStatus.data_packets || 0 }}</small>
           </div>
         </div>
 
-        <details v-if="snifferLog" class="disclosure" :open="snifferRunning">
+        <details v-if="snifferLog" class="disclosure" :open="snifferRunning && !liveFrames.length">
           <summary>
             <AppIcon name="terminal" :size="14" />
             <span>{{ L('查看 Sniffer 实时日志', 'View Sniffer log') }}</span>
@@ -588,6 +750,170 @@ onUnmounted(stopSnifferPolling)
           </summary>
           <pre ref="snifferLogEl" class="terminal mt-sm">{{ snifferLog }}</pre>
         </details>
+      </div>
+
+      <div v-if="snifferRunning || liveFrames.length || liveDevices.length || liveTotalBuffered > 0" class="card card-pad mb">
+        <div class="card-head">
+          <div>
+            <h2>{{ L('实时抓包与数据清洗监视器', 'Live Cleaned Packet Monitor') }}</h2>
+            <p>{{ L('原始完整帧无损写入 .pcap；此处每 250ms 实时解码、去重折叠并过滤展示关键空口报文。', 'Raw frames are saved losslessly to .pcap; live view decodes, deduplicates and filters every 250ms.') }}</p>
+          </div>
+          <div class="choice-group">
+            <button class="choice" :class="{ active: liveViewTab === 'packets' }" type="button" @click="liveViewTab = 'packets'">
+              {{ L('实时报文流', 'Packet feed') }} ({{ liveFrames.length }})
+            </button>
+            <button class="choice" :class="{ active: liveViewTab === 'radar' }" type="button" @click="liveViewTab = 'radar'">
+              {{ L('活跃设备雷达', 'Live radar') }} ({{ liveDevices.length }})
+            </button>
+          </div>
+        </div>
+
+        <div class="live-filter-bar">
+          <label class="live-filter-toggle" :class="{ active: liveFilters.hideCrcErr }">
+            <input v-model="liveFilters.hideCrcErr" type="checkbox" />
+            <span>{{ L('剔除 CRC 错包', 'Hide CRC err') }}</span>
+          </label>
+          <label class="live-filter-toggle" :class="{ active: liveFilters.hideUnnamed }">
+            <input v-model="liveFilters.hideUnnamed" type="checkbox" />
+            <span>{{ L('仅看有名称/厂商', 'Named/vendor only') }}</span>
+          </label>
+          <select v-model="liveFilters.category" class="inline-select">
+            <option value="all">{{ L('全部协议帧', 'All frames') }}</option>
+            <option value="key">{{ L('仅看关键帧 (CONN/ATT/SMP)', 'Key frames only') }}</option>
+            <option value="connectable">{{ L('可连接设备 (ADV_IND/SCAN_RSP)', 'Connectable adv') }}</option>
+            <option value="att">{{ L('仅 ATT 操作', 'ATT only') }}</option>
+            <option value="smp">{{ L('仅 SMP 配对', 'SMP only') }}</option>
+            <option value="conn">{{ L('仅 CONNECT_IND', 'CONNECT_IND only') }}</option>
+          </select>
+          <select v-model.number="liveFilters.minRssi" class="inline-select">
+            <option :value="0">{{ L('全部信号强度', 'Any RSSI') }}</option>
+            <option :value="-60">{{ L('近场 ≥ -60 dBm', 'Near ≥ -60 dBm') }}</option>
+            <option :value="-75">{{ L('中近 ≥ -75 dBm', 'Mid ≥ -75 dBm') }}</option>
+            <option :value="-85">{{ L('常规 ≥ -85 dBm', '≥ -85 dBm') }}</option>
+          </select>
+          <input
+            v-model="liveFilters.query"
+            class="search-input"
+            :placeholder="L('过滤 MAC / 设备名 / 厂商 / ATT / 载荷...', 'Filter MAC / name / vendor / hex...')"
+          />
+          <button class="button secondary tiny" type="button" @click="livePaused = !livePaused">
+            <AppIcon :name="livePaused ? 'play' : 'stop'" :size="12" />{{ livePaused ? L('继续刷新', 'Resume') : L('暂停', 'Pause') }}
+          </button>
+          <button class="button secondary tiny" type="button" @click="clearLiveView">{{ L('清空', 'Clear') }}</button>
+          <button class="button secondary tiny" type="button" :disabled="!liveFrames.length" @click="exportLiveJson">JSON</button>
+          <button class="button secondary tiny" type="button" :disabled="!liveFrames.length" @click="exportLiveCsv">CSV</button>
+        </div>
+
+        <template v-if="liveViewTab === 'packets'">
+          <div v-if="liveFrames.length" class="live-feed-wrap">
+            <table class="live-feed-table">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>{{ L('时间', 'Time') }}</th>
+                  <th>CH</th>
+                  <th>RSSI</th>
+                  <th>{{ L('设备 / MAC', 'Device / MAC') }}</th>
+                  <th>{{ L('协议 / PDU', 'Proto / PDU') }}</th>
+                  <th>{{ L('清洗后摘要', 'Cleaned summary') }}</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr
+                  v-for="f in liveFrames"
+                  :key="f.seq"
+                  :class="liveRowClasses(f)"
+                  @click="selectedLiveFrame = f"
+                >
+                  <td class="mono small muted">{{ f.seq }}</td>
+                  <td class="mono small">{{ fmtShortTime(f.ts) }}</td>
+                  <td class="mono small">{{ f.channel }}</td>
+                  <td class="mono small">{{ f.rssi }}</td>
+                  <td class="small">
+                    <span class="mono">{{ f.address || '—' }}</span>
+                    <span v-if="f.name" class="ml"><strong>{{ f.name }}</strong></span>
+                    <span v-else-if="f.vendor" class="chip ml">{{ f.vendor }}</span>
+                  </td>
+                  <td class="small">
+                    <span class="badge" :class="liveProtocolClass(f)">{{ f.protocol }}</span>
+                    <span v-if="!f.crc_ok" class="badge danger ml">CRC</span>
+                  </td>
+                  <td class="small mono live-summary-cell" :title="f.summary">
+                    <span>{{ f.summary }}</span>
+                    <span v-if="f.repeat > 1" class="chip ml">×{{ f.repeat }}</span>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div v-else class="empty compact">{{ L('当前过滤条件下暂无匹配报文（可尝试放宽 RSSI 阈值或关闭关键字过滤）。', 'No frames match the current cleaning filters.') }}</div>
+
+          <div v-if="selectedLiveFrame" class="live-detail-panel">
+            <div class="row between">
+              <div class="row gap-sm">
+                <strong class="mono">#{{ selectedLiveFrame.seq }}</strong>
+                <span class="badge" :class="liveProtocolClass(selectedLiveFrame)">{{ selectedLiveFrame.protocol }}</span>
+                <span class="mono small">{{ selectedLiveFrame.pdu }}</span>
+                <span v-if="!selectedLiveFrame.crc_ok" class="badge danger">CRC Error</span>
+              </div>
+              <div class="row gap-sm">
+                <button v-if="selectedLiveFrame.address" class="button secondary tiny" type="button" @click="filterByAddress(selectedLiveFrame.address)">{{ L('只看此 MAC', 'Filter MAC') }}</button>
+                <button v-if="selectedLiveFrame.address" class="button secondary tiny" type="button" @click="followAdvertiser({ address: selectedLiveFrame.address, name: selectedLiveFrame.name })">{{ L('跟踪此设备', 'Follow') }}</button>
+                <button class="button secondary tiny" type="button" @click="selectedLiveFrame = null">{{ L('关闭', 'Close') }}</button>
+              </div>
+            </div>
+            <dl class="live-detail-grid">
+              <div class="live-detail-item"><dt>{{ L('源 / 广播地址', 'Address') }}</dt><dd class="mono">{{ selectedLiveFrame.address || '—' }}</dd></div>
+              <div v-if="selectedLiveFrame.peer_address" class="live-detail-item"><dt>{{ L('对端地址', 'Peer address') }}</dt><dd class="mono">{{ selectedLiveFrame.peer_address }}</dd></div>
+              <div class="live-detail-item"><dt>{{ L('设备名 / 厂商', 'Name / Vendor') }}</dt><dd>{{ selectedLiveFrame.name || selectedLiveFrame.vendor || '—' }}</dd></div>
+              <div class="live-detail-item"><dt>{{ L('信道 / PHY / RSSI', 'Channel / PHY / RSSI') }}</dt><dd class="mono">Ch {{ selectedLiveFrame.channel }} · {{ selectedLiveFrame.phy || '1M' }} · {{ selectedLiveFrame.rssi }} dBm</dd></div>
+              <div class="live-detail-item"><dt>{{ L('窗口合并次数', 'Collapsed repeat') }}</dt><dd class="mono">×{{ selectedLiveFrame.repeat || 1 }}</dd></div>
+            </dl>
+            <p v-if="selectedLiveFrame.payload_hex" class="small muted mb-0"><strong>Hex:</strong></p>
+            <pre v-if="selectedLiveFrame.payload_hex" class="hex-box">{{ formatHexSpaced(selectedLiveFrame.payload_hex) }}</pre>
+            <p v-if="selectedLiveFrame.payload_ascii" class="small muted mt-sm mb-0"><strong>ASCII:</strong> <span class="mono">{{ selectedLiveFrame.payload_ascii }}</span></p>
+          </div>
+        </template>
+
+        <template v-else>
+          <div v-if="liveDevices.length" class="live-feed-wrap">
+            <table class="live-feed-table">
+              <thead>
+                <tr>
+                  <th>MAC</th>
+                  <th>{{ L('设备名', 'Name') }}</th>
+                  <th>{{ L('厂商', 'Vendor') }}</th>
+                  <th>RSSI</th>
+                  <th>{{ L('信道', 'Channels') }}</th>
+                  <th>{{ L('最近 PDU', 'Last PDU') }}</th>
+                  <th>{{ L('帧数', 'Packets') }}</th>
+                  <th class="table-actions">{{ L('操作', 'Actions') }}</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="d in liveDevices" :key="d.address">
+                  <td class="mono small">{{ d.address }}</td>
+                  <td class="small"><strong>{{ d.name || '—' }}</strong></td>
+                  <td class="small"><span v-if="d.vendor" class="chip">{{ d.vendor }}</span><span v-else class="muted">—</span></td>
+                  <td class="mono small">{{ d.last_rssi }} dBm</td>
+                  <td class="mono small">{{ (d.channels || []).join(', ') || '—' }}</td>
+                  <td class="small">
+                    <span class="badge" :class="d.connectable ? 'info' : 'neutral'">{{ d.last_pdu || '—' }}</span>
+                  </td>
+                  <td class="mono small">{{ d.packets }}</td>
+                  <td class="table-actions">
+                    <div class="row gap-sm">
+                      <button class="button secondary tiny" type="button" @click="filterByAddress(d.address)">{{ L('过滤', 'Filter') }}</button>
+                      <button class="button secondary tiny" type="button" @click="setAdvertiserAsTestTarget(d)">{{ L('设为目标', 'Target') }}</button>
+                      <button class="button secondary tiny" type="button" @click="followAdvertiser(d)">{{ L('跟踪', 'Follow') }}</button>
+                    </div>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div v-else class="empty compact">{{ L('当前过滤条件下暂无活跃设备。', 'No active devices match filters.') }}</div>
+        </template>
       </div>
 
       <div class="card card-pad mb">

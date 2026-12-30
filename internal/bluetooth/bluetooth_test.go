@@ -1094,3 +1094,48 @@ func TestParseTSharkOTAOutput(t *testing.T) {
 		}
 	}
 }
+
+func TestSnifferLiveFeedRingAndFiltering(t *testing.T) {
+	m := NewManager(config.Config{CapturesDir: t.TempDir()}, nil, job.NewManager(5), "test")
+	run := &snifferRun{status: SnifferStatus{Running: true, CaptureID: "ota-20261230-000000-0001"}}
+	m.sniffer = run
+
+	batch := `{"event":"sniffer_batch","packets":120,"adv_packets":100,"data_packets":20,"crc_ok":95,"crc_err":25,"unique_devices":10,"bytes":9000,"pps":120,"collapsed_dups":42,"frames":[` +
+		`{"ts":"2026-12-30T00:00:01Z","channel":37,"rssi":-58,"crc_ok":true,"protocol":"LE LL","category":"adv","pdu":"ADV_IND","address":"AA:BB:CC:DD:EE:01","name":"MiBand","vendor":"Xiaomi","summary":"ADV_IND MiBand","repeat":3,"highlight":false},` +
+		`{"ts":"2026-12-30T00:00:01Z","channel":38,"rssi":-92,"crc_ok":false,"protocol":"LE LL","category":"adv","pdu":"ADV_NONCONN_IND","address":"AA:BB:CC:DD:EE:02","summary":"ADV_NONCONN_IND","repeat":1,"highlight":false},` +
+		`{"ts":"2026-12-30T00:00:01Z","channel":12,"rssi":-50,"crc_ok":true,"protocol":"ATT","category":"att","pdu":"Write Command","address":"AA:BB:CC:DD:EE:01","summary":"Write Command h=0x0012","payload_hex":"521200deadbeef","payload_ascii":"R...","repeat":1,"highlight":true},` +
+		`{"ts":"2026-12-30T00:00:01Z","channel":12,"rssi":-51,"crc_ok":true,"protocol":"SMP","category":"smp","pdu":"Pairing Request","address":"AA:BB:CC:DD:EE:01","summary":"SMP Pairing Request","repeat":1,"highlight":true}` +
+		`],"devices":[{"address":"AA:BB:CC:DD:EE:01","name":"MiBand","vendor":"Xiaomi","last_rssi":-58,"min_rssi":-60,"max_rssi":-50,"packets":80,"connectable":true,"last_pdu":"ADV_IND","channels":[37,38]}]}`
+	m.handleSnifferEvent(run, batch)
+
+	// Default hide CRC error excludes seq=2.
+	f1 := m.SnifferFeed(SnifferFeedFilter{HideCRCErr: true})
+	if f1.LastSeq != 4 || f1.TotalBuffered != 4 || len(f1.Frames) != 3 || f1.Status.PPS != 120 || f1.Status.CollapsedDups != 42 {
+		t.Fatalf("unexpected default feed: %+v", f1)
+	}
+	// Key frames only returns ATT + SMP.
+	fKey := m.SnifferFeed(SnifferFeedFilter{HideCRCErr: true, Category: "key"})
+	if len(fKey.Frames) != 2 || fKey.Frames[0].Protocol != "ATT" || fKey.Frames[1].Protocol != "SMP" {
+		t.Fatalf("unexpected key-only feed: %+v", fKey.Frames)
+	}
+	// Incremental cursor after=3 returns only seq=4 (SMP).
+	fDelta := m.SnifferFeed(SnifferFeedFilter{After: 3, HideCRCErr: true})
+	if len(fDelta.Frames) != 1 || fDelta.Frames[0].Seq != 4 {
+		t.Fatalf("unexpected delta feed: %+v", fDelta.Frames)
+	}
+	// RSSI + query filter.
+	fQuery := m.SnifferFeed(SnifferFeedFilter{HideCRCErr: true, MinRSSI: -60, Query: "deadbeef"})
+	if len(fQuery.Frames) != 1 || fQuery.Frames[0].Protocol != "ATT" {
+		t.Fatalf("unexpected query feed: %+v", fQuery.Frames)
+	}
+	// Verify ring buffer cap (600).
+	for i := 0; i < 65; i++ {
+		m.handleSnifferEvent(run, `{"event":"sniffer_batch","frames":[`+
+			strings.Repeat(`{"ts":"2026-12-30T00:00:02Z","channel":37,"rssi":-60,"crc_ok":true,"protocol":"LE LL","category":"adv","summary":"b"},`, 9)+
+			`{"ts":"2026-12-30T00:00:02Z","channel":37,"rssi":-60,"crc_ok":true,"protocol":"LE LL","category":"adv","summary":"b"}]}`)
+	}
+	fCap := m.SnifferFeed(SnifferFeedFilter{Limit: 500})
+	if fCap.TotalBuffered != snifferRingLimit || fCap.LastSeq != 654 {
+		t.Fatalf("expected ring capped at %d with last_seq=654, got buffered=%d last_seq=%d", snifferRingLimit, fCap.TotalBuffered, fCap.LastSeq)
+	}
+}

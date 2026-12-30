@@ -516,6 +516,10 @@ func TestSnifferAPIEndpoints(t *testing.T) {
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"captures":[]`) {
 		t.Fatalf("GET /sniffer/captures unexpected: %d %s", rec.Code, rec.Body.String())
 	}
+	rec = doJSON(t, h, "GET", "/api/v1/sniffer/feed?after=0&hide_crc_err=1&min_rssi=-75&category=key", nil, nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"frames":[]`) || !strings.Contains(rec.Body.String(), `"devices":[]`) {
+		t.Fatalf("GET /sniffer/feed unexpected: %d %s", rec.Code, rec.Body.String())
+	}
 	rec = doJSON(t, h, "POST", "/api/v1/sniffer/start", map[string]any{"port": "/dev/bad", "duration": 10}, nil)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for invalid sniffer port, got %d: %s", rec.Code, rec.Body.String())

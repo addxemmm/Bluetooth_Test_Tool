@@ -10,6 +10,7 @@
   - `deploy/helper/bt_helper.py` 新增 `sniffer` 子命令：自动探测可用 `/dev/ttyACM*` 串口（1 Mbaud SLIP 协议，支持 `REQ_SCAN_CONT` 全信道广播扫描与 `REQ_FOLLOW` 指定 MAC 跟踪），实时统计帧数/广播/数据/CRC/设备数，生成 Wireshark 兼容 `.pcap`（`LINKTYPE_NORDIC_BLE = 272`）。
   - 后端新增 `sniffer.go`、`ota_analyze.go` 及 API（`GET /api/v1/sniffer`、`POST /api/v1/sniffer/start`、`POST /api/v1/sniffer/stop`、`GET /api/v1/sniffer/log`、`GET /api/v1/sniffer/captures`、`GET /api/v1/sniffer/captures/{id}/download`、`DELETE /api/v1/sniffer/captures/{id}`、`POST /api/v1/analysis/ota`），调用 `tshark` 深度解析广播设备、信道、PDU、协议、明文 ATT、SMP 配对与安全发现。
   - 前端 `/capture` 升级为「抓包与空口嗅探」双标签工作台，提供实时抓包启停、日志、历史 `.pcap` 管理/下载/删除、外部 `.pcap/.pcapng` 上传分析及一键设为目标/跟踪抓包。
+  - 新增**实时抓包与数据清洗监视器**：原始帧（自动修正 Nordic nRF52 v3 协议 1 字节 `S1` 填充以消除 Wireshark/tshark `Malformed Packet` 与 MAC 偏移）无损落盘 `.pcap`，同时在 helper 热路径做 250 ms 窗口解码、Vendor/设备名解析、广播去重折叠与 `LL Empty` 过滤（4 Hz 批量输出），后端维护 600 帧环形缓冲并提供 `GET /api/v1/sniffer/feed` 增量过滤接口；界面提供「实时报文流」与「活跃设备雷达」、CRC/RSSI/关键帧/关键字过滤、暂停/清空、点击展开 Hex/ASCII 载荷与 JSON/CSV 导出。
 - 运行时内置蓝牙策略与智能推荐测试：
   - 新增 `POST /api/v1/adapters/policy` 运行时接口（持久化至 `<DataDir>/adapter_policy.json`），支持免重启一键启用/隐藏宿主机内置蓝牙卡（`external_only`）以及手动指定/恢复默认主卡（`preferred_adapter`）；启用内置卡时仍保持外置 USB Dongle 优先推荐，并为内置卡标注「宿主机内置」徽章与外设干扰提示。
   - 后端新增 `CapabilitiesSummary.Recommendations`（智能推荐测试方案），结合当前可用外置/内置 HCI 卡、BLE Fixture 承载卡与空口 Sniffer 自动输出带预填参数与推荐理由的执行入口；总览页展示「智能推荐测试方案」卡片，`AdapterSelect` 支持一键启用内置蓝牙，`ScanView` 支持 `?adapter=` 与 `?transport=` 预填。

@@ -21,6 +21,7 @@ import (
 
 const (
 	snifferLogLimit     = 96 * 1024
+	snifferRingLimit    = 600
 	snifferReadyTimeout = 12 * time.Second
 )
 
@@ -92,7 +93,66 @@ type SnifferStatus struct {
 	CRCErr        int        `json:"crc_err"`
 	UniqueDevices int        `json:"unique_devices"`
 	Bytes         int64      `json:"bytes"`
+	PPS           int        `json:"pps"`
+	CollapsedDups int        `json:"collapsed_dups"`
 	Error         string     `json:"error,omitempty"`
+}
+
+// SnifferLiveFrame is one decoded & cleaned BLE OTA frame in the ring buffer.
+type SnifferLiveFrame struct {
+	Seq          uint64 `json:"seq"`
+	TS           string `json:"ts"`
+	Channel      int    `json:"channel"`
+	RSSI         int    `json:"rssi"`
+	CRCOK        bool   `json:"crc_ok"`
+	PHY          string `json:"phy,omitempty"`
+	Protocol     string `json:"protocol"`
+	Category     string `json:"category"` // adv | conn | ctrl | att | smp | data
+	PDU          string `json:"pdu,omitempty"`
+	Address      string `json:"address,omitempty"`
+	PeerAddress  string `json:"peer_address,omitempty"`
+	Name         string `json:"name,omitempty"`
+	Vendor       string `json:"vendor,omitempty"`
+	Summary      string `json:"summary"`
+	PayloadHex   string `json:"payload_hex,omitempty"`
+	PayloadASCII string `json:"payload_ascii,omitempty"`
+	Repeat       int    `json:"repeat"`
+	Highlight    bool   `json:"highlight"`
+}
+
+// SnifferLiveDevice is one aggregated active BLE device in the live radar.
+type SnifferLiveDevice struct {
+	Address     string `json:"address"`
+	Name        string `json:"name,omitempty"`
+	Vendor      string `json:"vendor,omitempty"`
+	LastRSSI    int    `json:"last_rssi"`
+	MinRSSI     int    `json:"min_rssi"`
+	MaxRSSI     int    `json:"max_rssi"`
+	Packets     int    `json:"packets"`
+	Connectable bool   `json:"connectable"`
+	LastPDU     string `json:"last_pdu,omitempty"`
+	Channels    []int  `json:"channels,omitempty"`
+	LastSeen    string `json:"last_seen,omitempty"`
+}
+
+// SnifferFeedFilter configures live cleaning filters for GET /api/v1/sniffer/feed.
+type SnifferFeedFilter struct {
+	After       uint64
+	HideCRCErr  bool
+	MinRSSI     int // 0 means disabled; negative values (e.g. -75) filter RSSI >= MinRSSI
+	Category    string
+	HideUnnamed bool
+	Query       string
+	Limit       int
+}
+
+// SnifferFeedResponse is returned by GET /api/v1/sniffer/feed.
+type SnifferFeedResponse struct {
+	Status        SnifferStatus       `json:"status"`
+	LastSeq       uint64              `json:"last_seq"`
+	TotalBuffered int                 `json:"total_buffered"`
+	Frames        []SnifferLiveFrame  `json:"frames"`
+	Devices       []SnifferLiveDevice `json:"devices"`
 }
 
 // OTACaptureSummary describes one persisted OTA BLE .pcap capture file.
@@ -126,6 +186,9 @@ type snifferRun struct {
 	logBuf        []byte
 	stderrTail    string
 	stopRequested bool
+	ring          []SnifferLiveFrame
+	nextSeq       uint64
+	liveDevices   []SnifferLiveDevice
 }
 
 func (r *snifferRun) signalReady(err error) {
@@ -188,6 +251,108 @@ func (m *Manager) SnifferLog() string {
 	run.mu.Lock()
 	defer run.mu.Unlock()
 	return string(run.logBuf)
+}
+
+func matchesLiveFrameFilter(f SnifferLiveFrame, flt SnifferFeedFilter, q string) bool {
+	if f.Seq <= flt.After {
+		return false
+	}
+	if flt.HideCRCErr && !f.CRCOK {
+		return false
+	}
+	if flt.MinRSSI < 0 && f.RSSI < flt.MinRSSI {
+		return false
+	}
+	if flt.HideUnnamed && f.Name == "" && f.Vendor == "" && !f.Highlight {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(flt.Category)) {
+	case "", "all":
+	case "key":
+		if f.Category != "conn" && f.Category != "ctrl" && f.Category != "att" && f.Category != "smp" {
+			return false
+		}
+	case "connectable":
+		if f.PDU != "ADV_IND" && f.PDU != "SCAN_RSP" && f.Category != "conn" {
+			return false
+		}
+	default:
+		if strings.ToLower(f.Category) != strings.ToLower(strings.TrimSpace(flt.Category)) {
+			return false
+		}
+	}
+	if q != "" {
+		hay := strings.ToLower(strings.Join([]string{
+			f.Address, f.PeerAddress, f.Name, f.Vendor, f.Protocol, f.PDU, f.Summary, f.PayloadHex, f.PayloadASCII,
+		}, " "))
+		if !strings.Contains(hay, q) {
+			return false
+		}
+	}
+	return true
+}
+
+// SnifferFeed returns incremental cleaned live OTA frames and the current live
+// device radar snapshot from the ring buffer.
+func (m *Manager) SnifferFeed(flt SnifferFeedFilter) SnifferFeedResponse {
+	if flt.Limit <= 0 {
+		flt.Limit = 200
+	}
+	if flt.Limit > 500 {
+		flt.Limit = 500
+	}
+	resp := SnifferFeedResponse{
+		Frames:  []SnifferLiveFrame{},
+		Devices: []SnifferLiveDevice{},
+	}
+	m.snifferMu.Lock()
+	run := m.sniffer
+	m.snifferMu.Unlock()
+	if run == nil {
+		return resp
+	}
+
+	q := strings.ToLower(strings.TrimSpace(flt.Query))
+	run.mu.Lock()
+	resp.Status = run.status
+	if run.status.StartedAt != nil {
+		v := *run.status.StartedAt
+		resp.Status.StartedAt = &v
+	}
+	if run.status.StoppedAt != nil {
+		v := *run.status.StoppedAt
+		resp.Status.StoppedAt = &v
+	}
+	resp.LastSeq = run.nextSeq
+	resp.TotalBuffered = len(run.ring)
+	matched := make([]SnifferLiveFrame, 0, len(run.ring))
+	for _, f := range run.ring {
+		if matchesLiveFrameFilter(f, flt, q) {
+			matched = append(matched, f)
+		}
+	}
+	if len(matched) > flt.Limit {
+		matched = matched[len(matched)-flt.Limit:]
+	}
+	resp.Frames = matched
+
+	for _, d := range run.liveDevices {
+		if flt.MinRSSI < 0 && d.LastRSSI < flt.MinRSSI {
+			continue
+		}
+		if flt.HideUnnamed && d.Name == "" && d.Vendor == "" {
+			continue
+		}
+		if q != "" {
+			hay := strings.ToLower(d.Address + " " + d.Name + " " + d.Vendor + " " + d.LastPDU)
+			if !strings.Contains(hay, q) {
+				continue
+			}
+		}
+		resp.Devices = append(resp.Devices, d)
+	}
+	run.mu.Unlock()
+	return resp
 }
 
 // StartSniffer spawns the Python helper sniffer subcommand and waits for readiness.
@@ -410,6 +575,52 @@ func (m *Manager) handleSnifferEvent(run *snifferRun, line string) {
 		run.status.UniqueDevices = eventInt(ev, "unique_devices")
 		if b, ok := ev["bytes"].(float64); ok {
 			run.status.Bytes = int64(b)
+		}
+		if pps, ok := ev["pps"].(float64); ok {
+			run.status.PPS = int(pps)
+		}
+		if dup, ok := ev["collapsed_dups"].(float64); ok {
+			run.status.CollapsedDups = int(dup)
+		}
+		run.mu.Unlock()
+	case "sniffer_batch":
+		var frames []SnifferLiveFrame
+		if raw, ok := ev["frames"]; ok && raw != nil {
+			if b, err := json.Marshal(raw); err == nil {
+				_ = json.Unmarshal(b, &frames)
+			}
+		}
+		var devs []SnifferLiveDevice
+		if raw, ok := ev["devices"]; ok && raw != nil {
+			if b, err := json.Marshal(raw); err == nil {
+				_ = json.Unmarshal(b, &devs)
+			}
+		}
+		run.mu.Lock()
+		run.status.Packets = eventInt(ev, "packets")
+		run.status.AdvPackets = eventInt(ev, "adv_packets")
+		run.status.DataPackets = eventInt(ev, "data_packets")
+		run.status.CRCOK = eventInt(ev, "crc_ok")
+		run.status.CRCErr = eventInt(ev, "crc_err")
+		run.status.UniqueDevices = eventInt(ev, "unique_devices")
+		run.status.PPS = eventInt(ev, "pps")
+		run.status.CollapsedDups = eventInt(ev, "collapsed_dups")
+		if b, ok := ev["bytes"].(float64); ok {
+			run.status.Bytes = int64(b)
+		}
+		for _, f := range frames {
+			run.nextSeq++
+			f.Seq = run.nextSeq
+			if f.Repeat <= 0 {
+				f.Repeat = 1
+			}
+			run.ring = append(run.ring, f)
+		}
+		if len(run.ring) > snifferRingLimit {
+			run.ring = append([]SnifferLiveFrame(nil), run.ring[len(run.ring)-snifferRingLimit:]...)
+		}
+		if devs != nil {
+			run.liveDevices = devs
 		}
 		run.mu.Unlock()
 	case "sniffer_stopped":

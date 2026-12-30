@@ -2368,3 +2368,132 @@ pre.plan-pre { max-height: 260px; overflow: auto; margin: 0; padding: 12px; bord
 @media (max-width: 640px) {
   .rec-test-grid { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* --------------------------------------------------------------------------
+   Live OTA Sniffer Packet Stream & Data Cleaning Monitor
+   -------------------------------------------------------------------------- */
+
+.live-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-soft);
+}
+.live-filter-bar .search-input {
+  flex: 1 1 200px;
+  min-width: 160px;
+  min-height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface);
+  font-size: 12.5px;
+}
+.live-filter-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--text-soft);
+  padding: 5px 9px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface);
+  cursor: pointer;
+  user-select: none;
+}
+.live-filter-toggle.active {
+  border-color: color-mix(in srgb, var(--mint-500) 45%, var(--border));
+  background: var(--surface-mint);
+  color: var(--mint-600);
+  font-weight: 600;
+}
+.live-filter-toggle input { margin: 0; accent-color: var(--mint-500); }
+
+.live-feed-wrap {
+  max-height: 410px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+}
+.live-feed-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.live-feed-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--surface-soft);
+  border-bottom: 1px solid var(--border);
+  padding: 8px 10px;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-faint);
+  white-space: nowrap;
+  text-align: left;
+}
+.live-feed-table tbody tr {
+  cursor: pointer;
+  border-bottom: 1px solid var(--border);
+  transition: background 0.12s ease;
+}
+.live-feed-table tbody tr:hover { background: var(--surface-soft); }
+.live-feed-table tbody tr.live-row-highlight {
+  background: color-mix(in srgb, var(--warning-bg) 55%, var(--surface));
+}
+.live-feed-table tbody tr.live-row-smp {
+  background: color-mix(in srgb, var(--danger-bg) 55%, var(--surface));
+}
+.live-feed-table tbody tr.live-row-selected {
+  background: color-mix(in srgb, var(--mint-500) 14%, var(--surface));
+  box-shadow: inset 3px 0 0 var(--mint-500);
+}
+.live-feed-table tbody tr.live-row-crc-err { opacity: 0.72; }
+.live-feed-table td {
+  padding: 6px 10px;
+  vertical-align: middle;
+}
+.live-summary-cell {
+  max-width: 440px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.live-detail-panel {
+  margin-top: 12px;
+  padding: 13px 14px;
+  border: 1px solid color-mix(in srgb, var(--mint-500) 35%, var(--border));
+  border-radius: 12px;
+  background: var(--surface-soft);
+}
+.live-detail-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+  margin: 10px 0;
+}
+.live-detail-item dt { font-size: 11px; color: var(--text-faint); }
+.live-detail-item dd { margin: 2px 0 0; font-size: 12px; font-weight: 600; overflow-wrap: anywhere; }
+.hex-box {
+  margin: 6px 0 0;
+  padding: 9px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--terminal-border);
+  background: var(--terminal-bg);
+  color: var(--terminal-fg);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}

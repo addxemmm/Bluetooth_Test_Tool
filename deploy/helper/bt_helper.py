@@ -1875,8 +1875,162 @@ def _nrf_feed_slip(state, data: bytes):
     return frames
 
 
-def _nrf_parse_pkt_info(frame: bytes):
-    """Lightweight metadata extractor for live UI counters."""
+_BLE_COMPANY_IDS = {
+    0x0002: "Intel",
+    0x0006: "Microsoft",
+    0x000A: "CSR/Qualcomm",
+    0x000D: "TI",
+    0x000F: "Broadcom",
+    0x001D: "Qualcomm",
+    0x004C: "Apple",
+    0x0059: "Nordic",
+    0x005D: "Realtek",
+    0x0075: "Samsung",
+    0x00D2: "Dialog",
+    0x00E0: "Google",
+    0x0157: "Huami/Amazfit",
+    0x027D: "Huawei",
+    0x0310: "OPPO/OnePlus",
+    0x038F: "Xiaomi",
+    0x0822: "Goodix",
+}
+
+_BLE_ADV_PDU_NAMES = {
+    0: "ADV_IND",
+    1: "ADV_DIRECT_IND",
+    2: "ADV_NONCONN_IND",
+    3: "SCAN_REQ",
+    4: "SCAN_RSP",
+    5: "CONNECT_IND",
+    6: "ADV_SCAN_IND",
+    7: "ADV_EXT_IND",
+}
+
+_BLE_ATT_OP_NAMES = {
+    0x01: "Error Response",
+    0x02: "Exchange MTU Request",
+    0x03: "Exchange MTU Response",
+    0x04: "Find Information Request",
+    0x05: "Find Information Response",
+    0x06: "Find By Type Value Request",
+    0x08: "Read By Type Request",
+    0x09: "Read By Type Response",
+    0x0A: "Read Request",
+    0x0B: "Read Response",
+    0x0C: "Read Blob Request",
+    0x0D: "Read Blob Response",
+    0x10: "Read By Group Type Request",
+    0x11: "Read By Group Type Response",
+    0x12: "Write Request",
+    0x13: "Write Response",
+    0x1B: "Handle Value Notification",
+    0x1D: "Handle Value Indication",
+    0x1E: "Handle Value Confirmation",
+    0x52: "Write Command",
+    0xD2: "Signed Write Command",
+}
+
+_BLE_SMP_OP_NAMES = {
+    0x01: "Pairing Request",
+    0x02: "Pairing Response",
+    0x03: "Pairing Confirm",
+    0x04: "Pairing Random",
+    0x05: "Pairing Failed",
+    0x06: "Encryption Information",
+    0x07: "Master Identification",
+    0x08: "Identity Information",
+    0x09: "Identity Address Information",
+    0x0A: "Signing Information",
+    0x0B: "Security Request",
+    0x0C: "Pairing Public Key",
+    0x0D: "Pairing DHKey Check",
+}
+
+_BLE_LL_CTRL_NAMES = {
+    0x00: "LL_CONNECTION_UPDATE_IND",
+    0x01: "LL_CHANNEL_MAP_IND",
+    0x02: "LL_TERMINATE_IND",
+    0x03: "LL_ENC_REQ",
+    0x04: "LL_ENC_RSP",
+    0x05: "LL_START_ENC_REQ",
+    0x06: "LL_START_ENC_RSP",
+    0x07: "LL_UNKNOWN_RSP",
+    0x08: "LL_FEATURE_REQ",
+    0x09: "LL_FEATURE_RSP",
+    0x0C: "LL_VERSION_IND",
+    0x0D: "LL_REJECT_IND",
+    0x0E: "LL_SLAVE_FEATURE_REQ",
+    0x0F: "LL_CONNECTION_PARAM_REQ",
+    0x10: "LL_CONNECTION_PARAM_RSP",
+    0x14: "LL_LENGTH_REQ",
+    0x15: "LL_LENGTH_RSP",
+}
+
+_BLE_PHY_NAMES = {0: "1M", 1: "2M", 2: "Coded"}
+
+
+def _ascii_preview(data: bytes, limit: int = 32) -> str:
+    if not data:
+        return ""
+    sample = data[:limit]
+    return "".join(chr(b) if 32 <= b < 127 else "." for b in sample)
+
+
+def _nrf_parse_ad_structures(ad_bytes: bytes):
+    """Parse BLE advertising TLV AD structures safely without throwing."""
+    name = ""
+    vendor = ""
+    company_id = None
+    uuids = []
+    idx = 0
+    total = len(ad_bytes)
+    while idx < total:
+        length = ad_bytes[idx]
+        if length == 0:
+            break
+        end = idx + 1 + length
+        if end > total:
+            break
+        ad_type = ad_bytes[idx + 1]
+        val = ad_bytes[idx + 2:end]
+        if ad_type in (0x08, 0x09) and val and not name:
+            try:
+                decoded = val.decode("utf-8", errors="ignore").strip("\x00 ").strip()
+                if decoded:
+                    name = decoded[:40]
+            except Exception:
+                pass
+        elif ad_type == 0xFF and len(val) >= 2 and company_id is None:
+            cid = int.from_bytes(val[0:2], "little")
+            company_id = cid
+            vendor = _BLE_COMPANY_IDS.get(cid, f"0x{cid:04X}")
+        elif ad_type in (0x02, 0x03) and len(val) >= 2:
+            for j in range(0, len(val) - 1, 2):
+                u16 = int.from_bytes(val[j:j + 2], "little")
+                uuids.append(f"0x{u16:04X}")
+                if len(uuids) >= 4:
+                    break
+        idx = end
+    return name, vendor, uuids
+
+
+def _nrf_strip_s1(frame: bytes) -> bytes:
+    """Remove Nordic nRF52 RADIO 1-byte S1 padding when present on proto v3 frames."""
+    if len(frame) >= 23 and frame[2] == 3 and frame[5] in (0x02, 0x06):
+        header_len = frame[6]
+        pdu_hdr_end = 6 + header_len + 6  # AA(4) + PDU0(1) + PDU1(1)
+        if header_len == 10 and pdu_hdr_end < len(frame):
+            p_len = frame[6 + header_len + 5]
+            if frame[pdu_hdr_end] == 0x00 and len(frame) in (pdu_hdr_end + 1 + p_len, pdu_hdr_end + 1 + p_len + 3):
+                plen = int.from_bytes(frame[0:2], "little")
+                if plen > 0:
+                    return struct.pack("<H", plen - 1) + frame[2:pdu_hdr_end] + frame[pdu_hdr_end + 1:]
+    return frame
+
+
+def _nrf_decode_frame(frame: bytes, ts_iso: str):
+    """Decode Nordic nRF Sniffer UART frame into counters + structured live view."""
+    frame = _nrf_strip_s1(frame)
     if len(frame) < 16:
         return None
     pkt_id = frame[5]
@@ -1885,27 +2039,193 @@ def _nrf_parse_pkt_info(frame: bytes):
     header_len = frame[6]
     if header_len < 10 or 6 + header_len > len(frame):
         return None
+
     flags = frame[7]
     crc_ok = bool(flags & 0x01)
+    encrypted = bool(flags & 0x04)
+    phy_code = (flags >> 4) & 0x07
+    phy = _BLE_PHY_NAMES.get(phy_code, "1M")
     channel = frame[8]
+    rssi = -int(frame[9])
     pdu_start = 6 + header_len
-    adv_addr = None
+    pdu = frame[pdu_start:]
     is_data = pkt_id == 0x06
-    if not is_data and len(frame) >= pdu_start + 12:
-        # Access Address (4B) + PDU Header (2B) + AdvA (6B LE)
-        aa = int.from_bytes(frame[pdu_start:pdu_start + 4], "little")
-        if aa == 0x8E89BED6:
-            pdu_type = frame[pdu_start + 4] & 0x0F
-            # ADV_IND(0), ADV_DIRECT_IND(1), ADV_NONCONN_IND(2), SCAN_RSP(4), ADV_SCAN_IND(6)
-            if pdu_type in (0, 1, 2, 4, 6):
-                adva = frame[pdu_start + 6:pdu_start + 12]
-                adv_addr = ":".join(f"{b:02X}" for b in reversed(adva))
-    return {
-        "pkt_id": pkt_id,
-        "crc_ok": crc_ok,
+
+    base = {
+        "ts": ts_iso,
         "channel": channel,
+        "rssi": rssi,
+        "crc_ok": crc_ok,
+        "phy": phy,
         "is_data": is_data,
-        "adv_addr": adv_addr,
+        "protocol": "LE LL",
+        "category": "data" if is_data else "adv",
+        "pdu": "",
+        "address": "",
+        "peer_address": "",
+        "name": "",
+        "vendor": "",
+        "summary": "",
+        "payload_hex": "",
+        "payload_ascii": "",
+        "repeat": 1,
+        "highlight": False,
+        "priority": 10,
+        "skip_live": False,
+        "connectable": False,
+    }
+
+    if len(pdu) < 6:
+        base["skip_live"] = True
+        return base
+
+    access_addr = int.from_bytes(pdu[0:4], "little")
+    p_hdr0 = pdu[4]
+    p_len = pdu[5]
+    body = pdu[6:6 + p_len] if len(pdu) >= 6 + p_len else pdu[6:]
+
+    if not is_data and access_addr == 0x8E89BED6:
+        pdu_type = p_hdr0 & 0x0F
+        pdu_name = _BLE_ADV_PDU_NAMES.get(pdu_type, f"ADV_{pdu_type}")
+        base["pdu"] = pdu_name
+        base["payload_hex"] = body[:48].hex()
+        base["payload_ascii"] = _ascii_preview(body, 40)
+
+        if pdu_type == 5 and len(body) >= 12:
+            # CONNECT_IND: InitA(6B) + AdvA(6B) + LLData(22B)
+            init_a = ":".join(f"{b:02X}" for b in reversed(body[0:6]))
+            adv_a = ":".join(f"{b:02X}" for b in reversed(body[6:12]))
+            conn_aa = f"0x{int.from_bytes(body[12:16], 'little'):08X}" if len(body) >= 16 else ""
+            base["address"] = adv_a
+            base["peer_address"] = init_a
+            base["protocol"] = "LE LL"
+            base["category"] = "conn"
+            base["highlight"] = True
+            base["priority"] = 90
+            base["summary"] = f"CONNECT_IND {init_a} -> {adv_a}" + (f" (AA {conn_aa})" if conn_aa else "")
+            return base
+
+        if pdu_type == 3 and len(body) >= 12:
+            # SCAN_REQ: ScanA(6B) + AdvA(6B)
+            scan_a = ":".join(f"{b:02X}" for b in reversed(body[0:6]))
+            adv_a = ":".join(f"{b:02X}" for b in reversed(body[6:12]))
+            base["address"] = adv_a
+            base["peer_address"] = scan_a
+            base["priority"] = 15
+            base["summary"] = f"SCAN_REQ {scan_a} -> {adv_a}"
+            return base
+
+        if pdu_type in (0, 1, 2, 4, 6) and len(body) >= 6:
+            adv_a = ":".join(f"{b:02X}" for b in reversed(body[0:6]))
+            base["address"] = adv_a
+            base["connectable"] = pdu_type in (0, 1)
+            ad_data = body[6:] if pdu_type != 1 else b""
+            name, vendor, uuids = _nrf_parse_ad_structures(ad_data)
+            base["name"] = name
+            base["vendor"] = vendor
+            base["priority"] = 50 if (pdu_type in (0, 4) or name) else 20
+            parts = [pdu_name]
+            if name:
+                parts.append(f'"{name}"')
+            if vendor:
+                parts.append(f"[{vendor}]")
+            if uuids:
+                parts.append("UUID " + ",".join(uuids[:3]))
+            if len(parts) == 1:
+                parts.append(f"{len(ad_data)}B")
+            base["summary"] = " ".join(parts)
+            return base
+
+        base["summary"] = f"{pdu_name} ({len(body)}B)"
+        return base
+
+    # Data-channel PDU
+    base["is_data"] = True
+    base["category"] = "data"
+    llid = p_hdr0 & 0x03
+    if p_len == 0:
+        # LL Empty keepalive: keep in .pcap & data_packets count, hide from live stream.
+        base["skip_live"] = True
+        return base
+
+    base["payload_hex"] = body[:48].hex()
+    base["payload_ascii"] = _ascii_preview(body, 40)
+    if encrypted:
+        base["protocol"] = "LE-ENC"
+        base["pdu"] = "ENC_DATA"
+        base["priority"] = 55
+        base["summary"] = f"Encrypted data ({len(body)}B) AA=0x{access_addr:08X}"
+        return base
+
+    if llid == 3 and len(body) >= 1:
+        op = body[0]
+        op_name = _BLE_LL_CTRL_NAMES.get(op, f"LL_CTRL_0x{op:02X}")
+        base["protocol"] = "LL-CTRL"
+        base["category"] = "ctrl"
+        base["pdu"] = op_name
+        base["highlight"] = True
+        base["priority"] = 85
+        base["summary"] = f"{op_name} ({len(body)}B)"
+        return base
+
+    if llid == 2 and len(body) >= 4:
+        cid = int.from_bytes(body[2:4], "little")
+        l2_payload = body[4:]
+        if cid == 0x0004 and len(l2_payload) >= 1:
+            op = l2_payload[0]
+            op_name = _BLE_ATT_OP_NAMES.get(op, f"ATT_0x{op:02X}")
+            handle_str = ""
+            if len(l2_payload) >= 3 and op in (0x0A, 0x0C, 0x12, 0x1B, 0x1D, 0x52, 0xD2):
+                h = int.from_bytes(l2_payload[1:3], "little")
+                handle_str = f" h=0x{h:04X}"
+                val = l2_payload[3:]
+                val_txt = val[:12].hex() if val else ""
+            else:
+                val_txt = l2_payload[1:13].hex()
+            base["protocol"] = "ATT"
+            base["category"] = "att"
+            base["pdu"] = op_name
+            base["highlight"] = True
+            base["priority"] = 95
+            base["payload_hex"] = l2_payload[:48].hex()
+            base["payload_ascii"] = _ascii_preview(l2_payload, 40)
+            base["summary"] = f"{op_name}{handle_str}" + (f" val={val_txt}" if val_txt else "")
+            return base
+        if cid == 0x0006 and len(l2_payload) >= 1:
+            op = l2_payload[0]
+            op_name = _BLE_SMP_OP_NAMES.get(op, f"SMP_0x{op:02X}")
+            base["protocol"] = "SMP"
+            base["category"] = "smp"
+            base["pdu"] = op_name
+            base["highlight"] = True
+            base["priority"] = 100
+            base["payload_hex"] = l2_payload[:48].hex()
+            base["payload_ascii"] = _ascii_preview(l2_payload, 40)
+            base["summary"] = f"SMP {op_name} ({len(l2_payload)}B)"
+            return base
+        base["protocol"] = "L2CAP"
+        base["pdu"] = f"CID_0x{cid:04X}"
+        base["priority"] = 60
+        base["summary"] = f"L2CAP CID=0x{cid:04X} ({len(l2_payload)}B)"
+        return base
+
+    base["protocol"] = "LE-DATA"
+    base["pdu"] = f"LLID_{llid}"
+    base["priority"] = 40
+    base["summary"] = f"Data PDU LLID={llid} ({len(body)}B)"
+    return base
+
+
+def _nrf_parse_pkt_info(frame: bytes):
+    """Compatibility wrapper for lightweight pkt info."""
+    d = _nrf_decode_frame(frame, "")
+    if d is None:
+        return None
+    return {
+        "crc_ok": d["crc_ok"],
+        "channel": d["channel"],
+        "is_data": d["is_data"],
+        "adv_addr": d["address"] or None,
     }
 
 
@@ -2071,12 +2391,87 @@ def _cmd_sniffer(args):
         data_packets = 0
         crc_ok_cnt = 0
         crc_err_cnt = 0
+        collapsed_dups = 0
         unique_devs = set()
         total_bytes = len(pcap_hdr)
+        window_frames = {}
+        window_key_seq = 0
+        live_devices = {}
+        pps_window_start = time.monotonic()
+        pps_window_count = 0
+        current_pps = 0
+
+        def _strip_internal_fields(d):
+            return {
+                "ts": d["ts"],
+                "channel": d["channel"],
+                "rssi": d["rssi"],
+                "crc_ok": d["crc_ok"],
+                "phy": d["phy"],
+                "protocol": d["protocol"],
+                "category": d["category"],
+                "pdu": d["pdu"],
+                "address": d["address"],
+                "peer_address": d["peer_address"],
+                "name": d["name"],
+                "vendor": d["vendor"],
+                "summary": d["summary"],
+                "payload_hex": d["payload_hex"],
+                "payload_ascii": d["payload_ascii"],
+                "repeat": d["repeat"],
+                "highlight": d["highlight"],
+            }
+
+        def emit_batch():
+            nonlocal collapsed_dups, current_pps, pps_window_start, pps_window_count
+            now_m = time.monotonic()
+            elapsed = now_m - pps_window_start
+            if elapsed >= 1.0:
+                current_pps = int(round(pps_window_count / elapsed))
+                pps_window_start = now_m
+                pps_window_count = 0
+
+            items = list(window_frames.values())
+            window_frames.clear()
+            items.sort(key=lambda x: (x["priority"], x["ts"]), reverse=True)
+            if len(items) > 40:
+                collapsed_dups += len(items) - 40
+                items = items[:40]
+            # Present chronologically within the batch (oldest -> newest)
+            items.reverse()
+            out_frames = [_strip_internal_fields(d) for d in items]
+
+            devs = list(live_devices.values())
+            devs.sort(key=lambda d: (1 if d["name"] else 0, 1 if d["connectable"] else 0, d["packets"], d["last_rssi"]), reverse=True)
+            out_devs = []
+            for d in devs[:40]:
+                out_devs.append({
+                    "address": d["address"],
+                    "name": d["name"],
+                    "vendor": d["vendor"],
+                    "last_rssi": d["last_rssi"],
+                    "min_rssi": d["min_rssi"],
+                    "max_rssi": d["max_rssi"],
+                    "packets": d["packets"],
+                    "connectable": d["connectable"],
+                    "last_pdu": d["last_pdu"],
+                    "channels": sorted(d["channels"]),
+                    "last_seen": d["last_seen"],
+                })
+
+            log("sniffer_batch",
+                packets=packets, adv_packets=adv_packets, data_packets=data_packets,
+                crc_ok=crc_ok_cnt, crc_err=crc_err_cnt,
+                unique_devices=len(unique_devs), bytes=total_bytes,
+                pps=current_pps, collapsed_dups=collapsed_dups,
+                frames=out_frames, devices=out_devs)
 
         def write_frame(frame: bytes):
-            nonlocal packets, adv_packets, data_packets, crc_ok_cnt, crc_err_cnt, total_bytes
-            info = _nrf_parse_pkt_info(frame)
+            nonlocal packets, adv_packets, data_packets, crc_ok_cnt, crc_err_cnt
+            nonlocal total_bytes, collapsed_dups, window_key_seq, pps_window_count
+            frame = _nrf_strip_s1(frame)
+            ts_iso = datetime.now(timezone.utc).isoformat()
+            info = _nrf_decode_frame(frame, ts_iso)
             if info is None:
                 return
             rec = b"\x00" + frame
@@ -2087,6 +2482,7 @@ def _cmd_sniffer(args):
             fp.write(hdr)
             fp.write(rec)
             packets += 1
+            pps_window_count += 1
             total_bytes += len(hdr) + len(rec)
             if info["is_data"]:
                 data_packets += 1
@@ -2096,8 +2492,68 @@ def _cmd_sniffer(args):
                 crc_ok_cnt += 1
             else:
                 crc_err_cnt += 1
-            if info["adv_addr"] and len(unique_devs) < 2000:
-                unique_devs.add(info["adv_addr"])
+
+            addr = info["address"]
+            if addr:
+                if len(unique_devs) < 2000:
+                    unique_devs.add(addr)
+                if info["crc_ok"]:
+                    dev = live_devices.get(addr)
+                    if dev is None:
+                        if len(live_devices) >= 500:
+                            # Evict lowest-packet oldest entry
+                            oldest_k = min(live_devices.keys(), key=lambda k: live_devices[k]["last_seen"])
+                            live_devices.pop(oldest_k, None)
+                        dev = {
+                            "address": addr,
+                            "name": info["name"],
+                            "vendor": info["vendor"],
+                            "last_rssi": info["rssi"],
+                            "min_rssi": info["rssi"],
+                            "max_rssi": info["rssi"],
+                            "packets": 1,
+                            "connectable": info["connectable"],
+                            "last_pdu": info["pdu"],
+                            "channels": {info["channel"]},
+                            "last_seen": ts_iso,
+                        }
+                        live_devices[addr] = dev
+                    else:
+                        dev["packets"] += 1
+                        dev["last_rssi"] = info["rssi"]
+                        if info["rssi"] < dev["min_rssi"]:
+                            dev["min_rssi"] = info["rssi"]
+                        if info["rssi"] > dev["max_rssi"]:
+                            dev["max_rssi"] = info["rssi"]
+                        if info["name"] and not dev["name"]:
+                            dev["name"] = info["name"]
+                        if info["vendor"] and not dev["vendor"]:
+                            dev["vendor"] = info["vendor"]
+                        if info["connectable"]:
+                            dev["connectable"] = True
+                        if info["pdu"]:
+                            dev["last_pdu"] = info["pdu"]
+                        dev["channels"].add(info["channel"])
+                        dev["last_seen"] = ts_iso
+
+            if info["skip_live"]:
+                return
+
+            if info["highlight"]:
+                # Never collapse security-critical frames (SMP / ATT / CONNECT_IND / LL-CTRL)
+                window_key_seq += 1
+                key = ("crit", window_key_seq)
+                window_frames[key] = info
+            else:
+                key = (info["protocol"], info["pdu"], addr, info["channel"], info["crc_ok"], info["summary"])
+                existing = window_frames.get(key)
+                if existing is not None:
+                    existing["repeat"] += 1
+                    existing["ts"] = ts_iso
+                    existing["rssi"] = info["rssi"]
+                    collapsed_dups += 1
+                else:
+                    window_frames[key] = info
 
         for f in initial_frames:
             write_frame(f)
@@ -2107,7 +2563,8 @@ def _cmd_sniffer(args):
 
         state = {"cur": None, "esc": False}
         deadline = time.monotonic() + duration
-        last_emit = time.monotonic()
+        last_batch = time.monotonic()
+        last_flush = time.monotonic()
         reason = "duration_elapsed"
 
         while time.monotonic() < deadline:
@@ -2121,19 +2578,15 @@ def _cmd_sniffer(args):
                 for f in _nrf_feed_slip(state, chunk):
                     write_frame(f)
             now_mono = time.monotonic()
-            if now_mono - last_emit >= 1.0:
+            if now_mono - last_batch >= 0.25:
+                emit_batch()
+                last_batch = now_mono
+            if now_mono - last_flush >= 1.0:
                 fp.flush()
-                log("sniffer_stats",
-                    packets=packets, adv_packets=adv_packets, data_packets=data_packets,
-                    crc_ok=crc_ok_cnt, crc_err=crc_err_cnt,
-                    unique_devices=len(unique_devs), bytes=total_bytes)
-                last_emit = now_mono
+                last_flush = now_mono
 
         fp.flush()
-        log("sniffer_stats",
-            packets=packets, adv_packets=adv_packets, data_packets=data_packets,
-            crc_ok=crc_ok_cnt, crc_err=crc_err_cnt,
-            unique_devices=len(unique_devs), bytes=total_bytes)
+        emit_batch()
         log("sniffer_stopped", reason=reason, packets=packets, bytes=total_bytes, output=str(out_path))
         return 0
     except KeyboardInterrupt:
