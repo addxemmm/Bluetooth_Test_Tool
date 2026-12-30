@@ -12,6 +12,7 @@ const loading = ref(true)
 const error = ref('')
 
 const adapters = computed(() => (store.adapters && store.adapters.length ? store.adapters : (data.value && Array.isArray(data.value.adapters) ? data.value.adapters : [])))
+const sniffers = computed(() => (store.sniffers && store.sniffers.length ? store.sniffers : (data.value && Array.isArray(data.value.sniffers) ? data.value.sniffers : [])))
 const recommended = computed(() => store.recommendedAdapter || (data.value && data.value.recommended_adapter) || '')
 const tools = computed(() => (data.value && Array.isArray(data.value.tools) ? data.value.tools : []))
 const missingRequired = computed(() => tools.value.filter((t) => t && t.required && !t.available))
@@ -231,6 +232,44 @@ onMounted(load)
           </table>
         </div>
         <div v-else class="empty">{{ L('未检测到蓝牙适配器', 'No Bluetooth adapter detected') }}</div>
+      </div>
+
+      <div class="card card-pad mb">
+        <div class="card-head">
+          <div>
+            <h2>{{ L('独立空口 Sniffer（旁路抓包硬件）', 'Standalone OTA Sniffer (side-channel capture hardware)') }}</h2>
+            <p>{{ L('独立空口嗅探器通过 USB 串口供 Wireshark/tshark 旁路抓包，不作为 hciN 蓝牙适配器接入测试。', 'Standalone OTA sniffers attach over USB serial for Wireshark/tshark side-channel capture and never appear as hciN test adapters.') }}</p>
+          </div>
+          <span class="badge" :class="sniffers.length ? 'success' : 'neutral'">{{ sniffers.length }} {{ L('个 Sniffer', 'sniffers') }}</span>
+        </div>
+        <div v-if="sniffers.length" class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>{{ L('名称', 'Name') }}</th>
+                <th>VID:PID</th>
+                <th>{{ L('串口', 'Serial ports') }} <span class="mono">/dev/ttyACM*</span></th>
+                <th>{{ L('序列号', 'Serial') }}</th>
+                <th>{{ L('说明', 'Note') }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="(s, i) in sniffers" :key="s.serial || s.kind || i">
+                <td>
+                  <span class="table-primary">{{ s.name || s.product || s.kind || '—' }}</span>
+                  <span v-if="s.product && s.product !== s.name" class="table-secondary">{{ s.product }}</span>
+                </td>
+                <td class="mono small">{{ s.vid && s.pid ? `${s.vid}:${s.pid}` : '—' }}</td>
+                <td class="mono small">{{ s.ports && s.ports.length ? s.ports.join(', ') : '—' }}</td>
+                <td class="mono small">{{ s.serial || '—' }}</td>
+                <td class="small muted">{{ L(s.note_zh || s.note_en || '', s.note_en || s.note_zh || '') || '—' }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div v-else class="empty">
+          {{ L('未检测到独立空口 Sniffer。蓝色 nRF52840 等 OTA 嗅探器（如 1915:522a）会显示在这里，而不会出现在上方 hciN 适配器列表中。', 'No standalone OTA sniffer detected. OTA sniffers such as the blue nRF52840 (1915:522a) appear here, not in the hciN adapter list above.') }}
+        </div>
       </div>
 
       <div class="card card-pad mb">

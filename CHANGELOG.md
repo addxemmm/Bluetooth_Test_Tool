@@ -10,17 +10,33 @@
 - 控制台新增「BLE Fixture 模式」页面与导航：适配器/名称配置、启动/停止、目标地址、UUID、写入统计与实时日志；可一键跳转 BLE 测试并预填目标地址与场景。Fixture 运行期间通过 `ble-fixture` 租约独占适配器，停止或 helper 退出时自动释放。
 - 文档与测试补充：API、架构、硬件指南同步 Fixture 协议与租约说明；新增 Fixture 请求校验、状态与租约冲突测试。
 - 图形化「测试流程（操作与验证流程）」页面与导航：六步流程轨道（环境与适配器 → 准备目标/Fixture → 执行测试 → HCI 抓包 → 校验清单 → 报告归档）、BLE / BR/EDR 路径切换、实时步骤状态与进度、Fixture 启停、最近扫描候选设为目标、场景预填跳转、证据链路可视化、SHA-256 清单校验与报告下载；总览页增加测试流程入口。
- 
- ### 修复与完善
+- 主动硬件能力检测与 USB 串口 OTA 嗅探器自动识别：`/api/v1/adapters` 与 `/api/v1/system` 新增 `external_only`、`ignored_internal`、`sniffers`（`SnifferDevice`：Nordic nRF Sniffer `1915:522a`、Ubertooth One `1d50:6002`、TI CC1352/CC2652 Sniffle）与 `capabilities`（`CapabilitiesSummary` + 逐用例 `FeatureCapability`，含 `is_dos`/`category`/`status`/`eligible_adapters`/`recommended_adapter`）；控制台总览、系统页、硬件页展示嗅探器与能力状态。
+- 适配器响应字段扩展：`location`、`external`、`transport_mode`、`detected_role`、`supports_bredr`、`supports_le`、`supports_advertising`、`supports_peripheral`、`usb.removable`、`supported_settings`、`current_settings`；`POST /api/v1/inspect` 的 BR/EDR 路径 best-effort 通过 `hcitool -i <adapter> name <address>` 解析远端设备名。
+- 传输能力校验：扫描、识别、8 类测试与 Fixture 启动前校验适配器 `supports_bredr` / `supports_le` / `supports_peripheral` / 上电状态与本地地址，不匹配返回 `400`（`field: adapter` 或 `transport`）。
+- 控制台 DoS / 非 DoS 标签与硬件套装指南：8 类用例在 UI 与 API 均明确标注是否属于有界 DoS 压测；硬件页展示 L1 / L2 / L3 / L3+ 套装分级、nRF52840 Zephyr `hci_usb` 第三方无晶振板 LFCLK 避坑提示与串口嗅探器列表。
 
+### 修复与完善
+
+- 修复 `scan-both` 推荐适配器顺序：优先 `primary_br`（若为双模卡），否则选择首个双模卡，避免 BT 4.0 卡抢占 BT 5.x 双模主测卡。
+- 修复 helper 工作负载错误格式：`_format_error` 对 `RuntimeError`、`ValueError`、`TimeoutError` 直接输出干净的错误文本，与 `gatt-audit` 格式一致。
 - 配置 `BT_DEFAULT_ADAPTER` 时 `/api/v1/adapters` 同时将该适配器作为 `recommended` 与默认值，避免系统内置 `hci0` 抢占外部 USB 主测适配器；适配器选择与 Fixture 跳转优先避开被占用/承载 Fixture 的控制器。
+- 默认适配器选择按传输层自动推荐（BR/EDR → `primary_br`、BLE → `primary_ble`、Fixture → `fixture_host`），未配置 `BT_DEFAULT_ADAPTER` 时不再一律回退 `hci0`。
+- `btmon` 抓包限定到所选适配器（`btmon -i <adapter> -w capture.btsnoop`），多卡主机不再混入其它控制器流量；`btmon` 缺失、无权限或启动即退出时自动降级为无抓包模式继续执行并在判读中记录原因。
+- 任务 helper 与常驻 Fixture 统一传入 `--parent-pid`，父进程退出时自动结束，防止孤儿进程残留；Go 服务关闭时 `ShutdownGrace`（默认 15 秒）为 HTTP 关闭与任务排空分别设置独立超时。
 - 控制台启动时恢复最近扫描结果；总览、命令面板与扫描页共享最新扫描数据；系统页适配器表改用实时适配器轮询数据。
 - BLE/BR 页面响应路由查询变化（场景、目标、适配器），修复同页跳转不更新表单的问题；BLE Fixture 目标自动填入固定写入/回读特征并显示提示。
 - 测试流程页按路径校验目标传输类型，切换 BLE/BR/EDR 时不再把不兼容目标显示为当前路径已完成；目标卡片与候选设备、场景链接适配器预填同步修正。
 - BR/EDR SDP 与 L2CAP 信道建立的连接超时从 3 秒提高到 8 秒，避免 CSR 等控制器首次 page scan 略超 3 秒时误判失败；同步调整 `br-channel` 任务超时。
 - 运行详情页展示清单校验错误明细；硬件指南同步 nRF52840 Zephyr `hci_usb` / 内置 Fixture 角色与推荐组合。
 
- ## [0.1.0] - 2026-12-29
+### 部署与 Docker
+
+- 运行时镜像新增 `tshark`（构建前通过 debconf 非交互关闭 setuid 提示）、`python3-serial`、`pciutils`、`jq`，与既有 `bluez`/`btmon`/`sdptool`/`l2ping`/`hcitool`/`tcpdump`/`python3-dbus`/`python3-gi`/`bleak 3.0.2`/`usbutils`/`rfkill` 组成完整蓝牙与抓包工具链；运行时 ENV 补充 `BT_EXTERNAL_ONLY=true`。
+- Compose 新增 `/dev:/dev` 挂载，支持热插拔 `/dev/ttyACM*` / `/dev/ttyUSB*` 串口嗅探器在容器内直接使用；`entrypoint.sh` 启动时打印可见 `hciN` 适配器、串口设备与 `tshark` 版本。
+- `scripts/smoke.sh` 只读检查新增 `/api/v1/runs` 与 `/api/v1/fixture` 端点。
+- 文档体系升级：`README.md` 重新定位为面向公开分享的独立工具链说明；`docs/DEPLOY.md` 重写为完整 Docker & Linux 部署手册（卷与参数原因、内置工具链、`.env`/国内镜像、远程部署、升级/回滚、备份/恢复、验证清单与 7 类实战排障）；`docs/HARDWARE.md` 新增 Zephyr `hci_usb` 编译/DFU 配方（`CONFIG_CLOCK_CONTROL_NRF_K32SRC_RC=y`）与串口 OTA 嗅探器章节；`docs/API.md` 同步新字段、错误与 `capabilities`/`sniffers` schema；`ARCHITECTURE` / `DEVELOPMENT` / `EVIDENCE` / `docs/README.md` 与 `CHANGELOG.md` 全部对齐。
+
+## [0.1.0] - 2026-12-29
 
 首个公开版本：单容器交付的蓝牙 / BLE 安全测试与证据归档平台。
 

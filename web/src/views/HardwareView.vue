@@ -90,6 +90,53 @@ const matrix = [
     noteEn: 'Requires Zephyr hci_usb firmware (2fe3:000b); nRF52 Connectivity serial firmware does not appear as an hci adapter.',
   },
 ]
+
+const kits = [
+  {
+    tier: 'L1',
+    nameZh: '基础版 1 卡',
+    nameEn: 'Basic · 1 dongle',
+    hwZh: '1 × 外置 USB 双模蓝牙 5.x Dongle（如 V5.0 双模卡；新购推荐 Realtek RTL8761B/BW）',
+    hwEn: '1 × external USB dual-mode Bluetooth 5.x dongle (e.g. V5.0; Realtek RTL8761B/BW recommended)',
+    fwZh: '免刷（出厂标准 HCI 固件）',
+    fwEn: 'No flashing (stock HCI firmware)',
+    capZh: '测外部目标：扫描、SDP/GATT 识别、全部 BR/EDR + BLE 用例（串行）与 btmon HCI 抓包',
+    capEn: 'External targets: scan, SDP/GATT inspection, all BR/EDR + BLE cases (serial) and btmon HCI capture',
+  },
+  {
+    tier: 'L2',
+    nameZh: '标准自闭环版 2 卡（主推）',
+    nameEn: 'Standard loopback · 2 dongles (recommended)',
+    hwZh: 'L1 + 1 × nRF52840 Dongle（如红色板子）',
+    hwEn: 'L1 + 1 × nRF52840 dongle (e.g. red board)',
+    fwZh: 'Zephyr hci_usb（枚举为 2fe3:000b 标准 hciN，纯 BLE）',
+    fwEn: 'Zephyr hci_usb (enumerates as 2fe3:000b standard hciN, BLE-only)',
+    capZh: '完整功能：双模卡主测，红色 nRF52840 专职承载内置 BLE Fixture，本机闭环执行 ble-write-command 等全部 BLE 用例',
+    capEn: 'Full feature coverage: dual-mode dongle runs tests while the red nRF52840 hosts the built-in BLE fixture for local loopback (ble-write-command and all BLE cases)',
+  },
+  {
+    tier: 'L3',
+    nameZh: '专业空口抓包版 3 卡',
+    nameEn: 'Pro OTA capture · 3 dongles',
+    hwZh: 'L2 + 1 × 第 2 块 nRF52840 Dongle（如蓝色 PCA10059）',
+    hwEn: 'L2 + 1 × second nRF52840 dongle (e.g. blue PCA10059)',
+    fwZh: 'Nordic nRF Sniffer for Bluetooth LE',
+    fwEn: 'Nordic nRF Sniffer for Bluetooth LE',
+    capZh: 'L2 全部能力 + 独立空口 OTA 抓包（配合 Wireshark 分析重传、空口丢包、连接参数与加密流程；不作为 hciN 接入工具）',
+    capEn: 'All L2 capabilities + standalone OTA capture (inspect retransmissions, air loss, connection parameters and pairing with Wireshark; not exposed as an hciN adapter)',
+  },
+  {
+    tier: 'L3+',
+    nameZh: '完整实验室四件套 4 卡',
+    nameEn: 'Full lab quad · 4 dongles',
+    hwZh: 'L3 + 1 × CSR 4.0 USB Dongle',
+    hwEn: 'L3 + 1 × CSR 4.0 USB dongle',
+    fwZh: '免刷（出厂标准 HCI 固件）',
+    fwEn: 'No flashing (stock HCI firmware)',
+    capZh: 'L3 全部能力 + 独立 BR/EDR 副卡（可与 5.x 双模卡并行跑 BR/EDR 任务、老芯片兼容性对比，或临时充当 BR/EDR 被测对端）',
+    capEn: 'All L3 capabilities + dedicated BR/EDR secondary adapter (run BR/EDR jobs in parallel with the 5.x dual-mode dongle, compare legacy chipsets, or act as a temporary BR/EDR peer)',
+  },
+]
 </script>
 
 <template>
@@ -151,6 +198,75 @@ const matrix = [
             </tr>
           </tbody>
         </table>
+      </div>
+      <div v-if="store.sniffers && store.sniffers.length" class="mt">
+        <div class="card-head">
+          <div>
+            <h3>{{ L('独立空口 Sniffer（旁路抓包硬件）', 'Standalone OTA sniffers (side-channel capture hardware)') }}</h3>
+            <p>{{ L('以下为已检测到的独立空口嗅探器，通过 USB 串口供 Wireshark/tshark 使用，不会作为 hciN 测试适配器出现。', 'Detected standalone OTA sniffers attach over USB serial for Wireshark/tshark and never appear as hciN test adapters.') }}</p>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="iface-table">
+            <thead>
+              <tr>
+                <th>{{ L('名称', 'Name') }}</th>
+                <th>VID:PID</th>
+                <th>{{ L('串口', 'Serial ports') }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="(s, i) in store.sniffers" :key="s.serial || s.kind || i">
+                <td>
+                  <span class="table-primary">{{ s.name || s.product || s.kind || '—' }}</span>
+                  <span v-if="s.product && s.product !== s.name" class="table-secondary">{{ s.product }}</span>
+                </td>
+                <td class="mono small">{{ s.vid && s.pid ? `${s.vid}:${s.pid}` : '—' }}</td>
+                <td class="mono small">{{ s.ports && s.ports.length ? s.ports.join(', ') : '—' }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <div class="card card-pad mb">
+      <div class="card-head">
+        <div>
+          <h2>{{ L('硬件套装分级（L1 / L2 / L3 / L3+）', 'Hardware kit tiers (L1 / L2 / L3 / L3+)') }}</h2>
+          <p>{{ L('按「精简到满配」分级配置，方便个人复用或团队分发。', 'Tiered from minimal to full lab setup for individual reuse or team distribution.') }}</p>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table class="iface-table">
+          <thead>
+            <tr>
+              <th>{{ L('档位', 'Tier') }}</th>
+              <th>{{ L('硬件组成', 'Hardware') }}</th>
+              <th>{{ L('固件要求', 'Firmware') }}</th>
+              <th>{{ L('覆盖能力', 'Capabilities') }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="k in kits" :key="k.tier">
+              <td>
+                <span class="badge" :class="k.tier === 'L2' ? 'success' : 'info'">{{ k.tier }}</span>
+                <span class="table-secondary">{{ L(k.nameZh, k.nameEn) }}</span>
+              </td>
+              <td class="small">{{ L(k.hwZh, k.hwEn) }}</td>
+              <td class="small">{{ L(k.fwZh, k.fwEn) }}</td>
+              <td class="small muted">{{ L(k.capZh, k.capEn) }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="notice warning mb">
+      <span class="notice-mark"><AppIcon name="alert" :size="14" /></span>
+      <div>
+        <strong>{{ L('排障：第三方 nRF52840（红板）Zephyr hci_usb 收不到广播/扫描包', 'Troubleshooting: 3rd-party nRF52840 (red board) Zephyr hci_usb receives no advertising/scan packets') }}</strong>
+        <p>{{ L('部分第三方 nRF52840（红板）未焊接外部 32.768 kHz 晶振。若 hciN 已正常枚举、fixture_ready 成功，但另一只适配器始终收到 0 条广播/扫描包，请重新编译并烧录 Zephyr ', 'Some 3rd-party nRF52840 (red) boards have no external 32.768 kHz crystal. If hciN enumerates and fixture_ready succeeds yet the other adapter receives 0 advertising/scan packets, rebuild and flash the Zephyr ') }}<code>hci_usb</code>{{ L(' 固件，并启用 ', ' firmware with ') }}<code>CONFIG_CLOCK_CONTROL_NRF_K32SRC_RC=y</code>{{ L('（内部 RC 时钟替代外部 XTAL）；同时用 20–50 cm 的 USB 2.0 延长线把各 dongle 分开摆放，避免 2.4 GHz 近场干扰。', ' (internal RC clock instead of external XTAL). Also separate dongles with a 20–50 cm USB 2.0 extension cable to avoid 2.4 GHz near-field interference.') }}</p>
       </div>
     </div>
 

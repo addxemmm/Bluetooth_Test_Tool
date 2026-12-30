@@ -13,6 +13,7 @@ const loading = ref(true)
 const error = ref('')
 
 const adapters = computed(() => (store.adapters && store.adapters.length ? store.adapters : (data.value && data.value.adapters) || []))
+const sniffers = computed(() => (store.sniffers && store.sniffers.length ? store.sniffers : (data.value && Array.isArray(data.value.sniffers) ? data.value.sniffers : [])))
 const recommended = computed(() => store.recommendedAdapter || (data.value && data.value.recommended_adapter) || '')
 const caps = computed(() => (data.value && data.value.capabilities && data.value.capabilities.features ? data.value.capabilities : store.capabilities))
 const capabilityOrder = [
@@ -30,6 +31,7 @@ const totalTools = computed(() => (data.value && Array.isArray(data.value.tools)
 const scanDevices = computed(() => (store.lastScan && store.lastScan.devices ? store.lastScan.devices.length : 0))
 const helperOk = computed(() => Boolean(data.value && data.value.helper && data.value.helper.available))
 const captureOk = computed(() => Boolean(data.value && data.value.capture_available))
+const tsharkOk = computed(() => Boolean(data.value && Array.isArray(data.value.tools) && data.value.tools.some((t) => t && t.name === 'tshark' && t.available)))
 
 const recentRuns = computed(() => {
   const list = Array.isArray(runs.value) ? [...runs.value] : []
@@ -272,6 +274,22 @@ onMounted(load)
         <div>
           <strong>{{ L('仅外置 USB Dongle 模式已启用', 'External USB-only mode active') }}</strong>
           <p>{{ L(`已自动忽略 ${store.ignoredInternal.length} 个主机内置/板载蓝牙控制器：`, `Automatically ignored ${store.ignoredInternal.length} onboard controller(s): `) }}<span class="mono">{{ store.ignoredInternal.map((a) => `${a.id}${a.usb ? ` (${a.usb.vid}:${a.usb.pid})` : ''}`).join(', ') }}</span>{{ L('。如需包含内置蓝牙，请在环境变量设置 BT_EXTERNAL_ONLY=false。', '. Set BT_EXTERNAL_ONLY=false to include onboard controllers.') }}</p>
+        </div>
+      </div>
+
+      <div v-if="sniffers.length" class="notice info mb">
+        <span class="notice-mark"><AppIcon name="info" :size="14" /></span>
+        <div>
+          <strong>{{ L('已检测到独立空口 Sniffer', 'External OTA sniffer detected') }}</strong>
+          <p>
+            <template v-for="(s, i) in sniffers" :key="s.serial || s.kind || i">
+              <span v-if="i"> · </span>
+              <span class="mono">{{ s.name || s.product || s.kind }}</span>
+              <span v-if="s.vid && s.pid" class="mono"> ({{ s.vid }}:{{ s.pid }})</span>
+              <span v-if="s.ports && s.ports.length" class="mono"> — {{ s.ports.join(', ') }}</span>
+            </template>
+            <span> · {{ tsharkOk ? L('tshark 已就绪', 'tshark ready') : L('tshark 未安装', 'tshark not installed') }}</span>
+          </p>
         </div>
       </div>
 

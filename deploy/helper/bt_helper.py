@@ -65,7 +65,9 @@ def _eprint(message):
 
 
 def _format_error(exc):
-    text = str(exc)
+    text = str(exc).strip()
+    if isinstance(exc, (RuntimeError, ValueError, TimeoutError)) and text:
+        return text
     return text if text else repr(exc)
 
 
@@ -1798,7 +1800,7 @@ def _run_workload(case, args):
         log("worker_end", status="interrupted")
         return 130
     except Exception as exc:
-        log("worker_end", status="error_stop", error=repr(exc))
+        log("worker_end", status="error_stop", error=_format_error(exc))
         return 1
 
 

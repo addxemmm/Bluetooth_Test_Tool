@@ -13,10 +13,20 @@ mkdir -p "$RUN_DIR" "$DATA_DIR" "$CAPTURES_DIR" "$EVIDENCE_DIR"
 
 echo "[bluetooth-test-tool] listening on ${BT_LISTEN:-0.0.0.0:18081}"
 if [ -d /sys/class/bluetooth ]; then
-  adapters="$(ls /sys/class/bluetooth 2>/dev/null | tr '\n' ' ')"
-  echo "[bluetooth-test-tool] host Bluetooth adapters: ${adapters:-none}"
+  adapters="$(ls -d /sys/class/bluetooth/hci* 2>/dev/null | xargs -r -n1 basename 2>/dev/null | tr '\n' ' ')"
+  echo "[bluetooth-test-tool] host Bluetooth adapters (hci*): ${adapters:-none}"
 else
   echo "[bluetooth-test-tool] /sys/class/bluetooth is unavailable (host sysfs not visible)"
+fi
+
+serial_devices="$(ls /dev/ttyACM* /dev/ttyUSB* 2>/dev/null | tr '\n' ' ')"
+echo "[bluetooth-test-tool] serial OTA sniffer devices: ${serial_devices:-none}"
+
+if command -v tshark >/dev/null 2>&1; then
+  tshark_version="$(tshark --version 2>/dev/null | head -n 1)"
+  echo "[bluetooth-test-tool] ${tshark_version:-tshark available}"
+else
+  echo "[bluetooth-test-tool] tshark is not installed"
 fi
 
 if [ -S /run/dbus/system_bus_socket ]; then

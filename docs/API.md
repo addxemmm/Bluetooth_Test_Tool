@@ -17,7 +17,7 @@
 
 | HTTP | code | 含义 |
 | --- | --- | --- |
-| 400 | 40001 | 参数校验失败、无效 JSON、无效 run id、未知证据文件名、BTSnoop 分析失败 |
+| 400 | 40001 | 参数校验失败、无效 JSON、无效 run id、未知证据文件名、BTSnoop 分析失败；适配器传输能力不匹配（如对 `ble-only` 卡发起 BR/EDR 测试、对非双模卡发起 `scan transport=both`、对不支持外设/广播的卡启动 Fixture）返回 `field: adapter` 或 `field: transport` |
 | 401 | 40101 | 已启用 `BT_API_TOKEN` 但缺失/错误令牌 |
 | 403 | 40301 | 写请求跨源被阻止 |
 | 404 | 40401 | 资源不存在（任务、运行目录/文件、未知 `/api/` 路径）；方法不匹配由 `ServeMux` 返回 405 |
@@ -36,7 +36,8 @@
 - **适配器 ID**：`^hci[0-9]{1,3}$`，自动转小写。
 - **MAC 地址**：`AA:BB:CC:DD:EE:FF`（大小写不敏感，返回时大写）；拒绝 `00:00:00:00:00:00` 与 `FF:FF:FF:FF:FF:FF`。
 - **特征选择器**：16 位 UUID（4 位十六进制，可带 `0x`）、128 位 UUID（`xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`）或句柄（`0x` + 1–4 位十六进制）。
-- **默认适配器**：请求未提供 `adapter` 时使用 `BT_DEFAULT_ADAPTER`；未配置时服务端回退 `hci0`。
+- **默认适配器**：请求未提供 `adapter` 时，优先使用 `BT_DEFAULT_ADAPTER`；未配置时按传输层取能力推荐（`bredr` → `capabilities.primary_br`，`le` → `capabilities.primary_ble`，`fixture` → `capabilities.fixture_host`），否则取 `/adapters` 的 `recommended`，最后回退 `hci0`。
+- **适配器传输能力**：`transport_mode` 为 `dual`（BR/EDR + LE）、`ble-only`、`bredr-only` 或 `unknown`；不匹配的扫描、识别、测试与 Fixture 请求返回 `400`（见各端点说明）。
 - **时间**：均以 UTC 返回（RFC3339 / RFC3339Nano）。
 
 ## 端点总览
@@ -44,8 +45,8 @@
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | `/api/v1/health` | 健康检查（免令牌） |
-| GET | `/api/v1/system` | 主机、工具链、helper、适配器与路径信息 |
-| GET | `/api/v1/adapters` | BlueZ 适配器列表与推荐/默认适配器 |
+| GET | `/api/v1/system` | 主机、工具链、helper、适配器、嗅探器、能力矩阵与路径信息 |
+| GET | `/api/v1/adapters` | BlueZ 适配器列表、推荐/默认适配器、`ignored_internal`、`sniffers` 与 `capabilities` |
 | POST | `/api/v1/scan` | 同步执行有界设备发现 |
 | GET | `/api/v1/scan/latest` | 最近一次扫描结果 |
 | POST | `/api/v1/inspect` | 同步执行 SDP 或 GATT 识别 |
@@ -87,22 +88,27 @@
 
 ### `GET /api/v1/system`
 
-返回主机与工具链快照（工具与 helper 探测结果缓存 20 秒；适配器状态实时查询，helper 失败时 `adapter_error` 非空且 `adapters=[]`）。响应 `200`：
+返回主机与工具链快照（工具与 helper 探测结果缓存 20 秒；适配器状态实时查询，helper 失败时 `adapter_error` 非空且 `adapters=[]`，同时仍返回可用的 `sniffers` 与 `capabilities`）。响应 `200`：
 
 | 字段 | 说明 |
 | --- | --- |
 | `version` | 工具版本（`VERSION` / `version.go`） |
 | `hostname` / `os` / `kernel` / `arch` / `uid` | 主机与进程信息（`os` 来自 `/etc/os-release` 的 `PRETTY_NAME`） |
-| `capture_available` / `capture_error` | 是否可尝试 `btmon` 抓包（`BT_ENABLE_CAPTURE`、`btmon` 存在、root/UID 0）；不可用时给出原因 |
+| `capture_available` / `capture_error` | 是否可尝试 `btmon` 抓包（`BT_ENABLE_CAPTURE`、`btmon` 存在、root/UID 0）；不可用时给出原因。为 `false` 时负载任务会自动降级为无抓包模式继续执行并记录降级原因，不会因此失败 |
 | `helper` | `{available, path, version, error}`，探测 `import dbus, bleak` 并读取 bleak 版本（超时 8 秒） |
 | `tools` | `[{name, available, path, version, required}]`；必需工具：`bluetoothctl`、`btmgmt`、`btmon`、`sdptool`、`l2ping`、`python3`；可选：`hciconfig`、`lsusb`、`tcpdump`、`tshark`、`ip` |
 | `adapters` | 适配器数组（同 `/adapters` 元素结构） |
-| `recommended_adapter` | 推荐适配器 IDs |
+| `ignored_internal` | 因 `BT_EXTERNAL_ONLY=true` 被忽略的主机板载/内置适配器数组（`location=internal`；省略时表示无） |
+| `external_only` | 当前是否启用“仅外置 USB Dongle”模式（`BT_EXTERNAL_ONLY`） |
+| `adapter_error` | 适配器枚举失败信息（仅失败时出现；此时 `adapters=[]`） |
+| `sniffers` | 自动探测到的 USB 串口 OTA 嗅探器数组（`SnifferDevice`，见下）；无设备时为 `[]`（非 `null`） |
+| `recommended_adapter` | 推荐适配器 ID（同 `/adapters` 的 `recommended`；可能为 `""`） |
+| `capabilities` | 硬件拓扑、逐用例可用性与推荐适配器矩阵（`CapabilitiesSummary`，见下） |
 | `routes` | `{data_dir, evidence_dir, captures_dir}` |
 
 ### `GET /api/v1/adapters`
 
-通过 Python helper 的 `adapters` 子命令读取 BlueZ 适配器，合并 `/sys/class/bluetooth/<id>` sysfs 的 USB 信息与驱动名，并附加租约占用状态。响应 `200`：
+通过 Python helper 的 `adapters` 子命令读取 BlueZ 适配器，合并 `/sys/class/bluetooth/<id>` sysfs 的 USB 信息与驱动名、`btmgmt info` 的 supported/current settings，并附加传输能力、角色建议、租约占用状态与串口 OTA 嗅探器列表。响应 `200`：
 
 ```json
 {
@@ -113,7 +119,7 @@
       "address": "AA:BB:CC:DD:EE:FF",
       "name": "host-name",
       "alias": "host-name",
-      "class": "0x000000",
+      "class": "0x000c0100",
       "powered": true,
       "discoverable": false,
       "pairable": false,
@@ -125,21 +131,197 @@
       "uuids": [],
       "roles": ["central", "peripheral"],
       "modalias": "usb:v<VID>p<PID>...",
-      "usb": {"vid": "<vid>", "pid": "<pid>", "product": "<product>", "manufacturer": "<manufacturer>", "serial": ""},
+      "usb": {
+        "vid": "<vid>",
+        "pid": "<pid>",
+        "product": "<product>",
+        "manufacturer": "<manufacturer>",
+        "serial": "",
+        "removable": "removable"
+      },
       "driver": "btusb",
+      "location": "external",
+      "external": true,
+      "supports_bredr": true,
+      "supports_le": true,
+      "supports_advertising": true,
+      "supports_peripheral": true,
+      "transport_mode": "dual",
+      "detected_role": "dual-primary",
+      "supported_settings": ["powered", "connectable", "discoverable", "bondable", "br/edr", "le", "advertising", "static-addr"],
+      "current_settings": ["powered", "connectable", "bondable", "le", "advertising"],
       "busy_by": null,
       "recommended": true
     }
   ],
+  "ignored_internal": [
+    {
+      "id": "hci1",
+      "address": "AA:BB:CC:DD:EE:FF",
+      "name": "onboard-controller",
+      "location": "internal",
+      "external": false,
+      "transport_mode": "dual",
+      "detected_role": "dual-primary",
+      "powered": true,
+      "busy_by": null,
+      "recommended": false
+    }
+  ],
+  "external_only": true,
+  "sniffers": [
+    {
+      "kind": "nrf-sniffer-ble",
+      "name": "Nordic nRF Sniffer for Bluetooth LE",
+      "vid": "1915",
+      "pid": "522a",
+      "product": "nRF Sniffer for Bluetooth LE",
+      "manufacturer": "Nordic Semiconductor ASA",
+      "ports": ["/dev/ttyACM0", "/dev/ttyACM1"],
+      "note_zh": "这是 OTA 空口抓包串口设备（不是 hciN 控制器），供 Wireshark/tshark 的 nrf_sniffer_ble extcap 使用。",
+      "note_en": "This is an over-the-air capture serial device (not an hciN controller) used by the Wireshark/tshark nrf_sniffer_ble extcap."
+    }
+  ],
   "recommended": "hci0",
-  "default": "hci0"
+  "default": "hci0",
+  "capabilities": {
+    "topology": "dual-plus-fixture",
+    "summary_zh": "检测到完整组合：1 块双模 + 1 块专用 BLE 控制器（推荐 hci0 主测 BR/EDR、hci0 主测 BLE、hci2 承载内置 BLE Fixture）。",
+    "summary_en": "Full lab topology detected: 1 dual-mode + 1 dedicated BLE controller(s) (recommended: hci0 for BR/EDR, hci0 for BLE, hci2 for built-in BLE Fixture).",
+    "external_only": true,
+    "ignored_internal_count": 1,
+    "primary_br": "hci0",
+    "primary_ble": "hci0",
+    "fixture_host": "hci2",
+    "dual_count": 1,
+    "bredr_count": 1,
+    "le_count": 2,
+    "ble_only_count": 1,
+    "features": {
+      "scan-both": {
+        "id": "scan-both",
+        "title_zh": "双模设备扫描 (Both)",
+        "title_en": "Dual-mode Scan (Both)",
+        "category": "discovery",
+        "category_zh": "信息收集（非 DoS）",
+        "category_en": "Discovery (Non-DoS)",
+        "is_dos": false,
+        "transport": "Dual",
+        "available": true,
+        "status": "ready",
+        "eligible_adapters": ["hci0"],
+        "recommended_adapter": "hci0"
+      },
+      "br-sdp": {
+        "id": "br-sdp",
+        "title_zh": "BR/EDR · SDP 服务搜索负载",
+        "title_en": "BR/EDR · SDP ServiceSearch Load",
+        "category": "dos-bounded",
+        "category_zh": "有界 DoS · 协议负载压测",
+        "category_en": "Bounded DoS · Protocol Load",
+        "is_dos": true,
+        "transport": "BR/EDR",
+        "available": true,
+        "status": "ready",
+        "eligible_adapters": ["hci0"],
+        "recommended_adapter": "hci0"
+      },
+      "ble-fixture-loopback": {
+        "id": "ble-fixture-loopback",
+        "title_zh": "Fixture + BLE 客户端双卡闭环",
+        "title_en": "Fixture + BLE Client Loopback",
+        "category": "fixture",
+        "category_zh": "闭环验证环境",
+        "category_en": "Loopback Environment",
+        "is_dos": false,
+        "transport": "BLE",
+        "available": true,
+        "status": "ready",
+        "eligible_adapters": ["hci0", "hci2"],
+        "recommended_adapter": "hci2"
+      }
+    }
+  }
 }
 ```
 
-- `busy_by`：空闲为 `null`；占用时为 `{"job_id","kind","title","since"}`。
-- `recommended`：首个“已上电且空闲”的适配器；若没有，则取列表第一个适配器 ID。
-- `default`：优先 `BT_DEFAULT_ADAPTER`（需存在于列表），否则同 `recommended`，列表为空时为 `hci0`。
-- 适配器按 `hciN` 数字升序排列。helper 失败返回 `502`。
+**适配器字段说明（`Adapter`）**：
+
+| 字段 | 说明 |
+| --- | --- |
+| `id` / `path` / `address` / `name` / `alias` / `class` | 控制器 ID（`hciN`）、BlueZ 对象路径、蓝牙地址、名称、别名与 Class |
+| `powered` / `discoverable` / `pairable` / `discovering` | BlueZ `Adapter1` 当前状态 |
+| `version` / `version_name` / `manufacturer` / `manufacturer_name` / `uuids` / `roles` / `modalias` | HCI 版本、厂商与 BlueZ 能力信息（原始字段） |
+| `usb` | `{vid, pid, product, manufacturer, serial, removable?}`；来自 sysfs USB 信息（`removable` 为 sysfs 原值，非 USB 时可能省略或为 `null`） |
+| `driver` | 绑定的内核驱动名（如 `btusb`） |
+| `location` | `external` / `internal` / `unknown`（由 sysfs USB `removable=fixed` 与非 USB 总线判定） |
+| `external` | `location != "internal"`；`BT_EXTERNAL_ONLY=true` 时仅保留 `external` 控制器参与测试 |
+| `transport_mode` | `dual`（BR/EDR + LE）/ `ble-only` / `bredr-only` / `unknown` |
+| `detected_role` | 建议角色：`dual-primary`、`bredr-workhorse`、`ble-fixture-host`、`ble-controller`、`bredr-controller`、`unknown` |
+| `supports_bredr` / `supports_le` | 是否支持经典蓝牙 / BLE（来自 `btmgmt info` 的 `supported settings`，无 `btmgmt` 时启发式回退） |
+| `supports_advertising` / `supports_peripheral` | 是否支持 LE 广播 / BLE 外设能力（`SupportsLE && (SupportsAdvertising || roles 含 peripheral)`） |
+| `supported_settings` / `current_settings` | `btmgmt info` 解析出的 supported/current settings 名称数组（为空时省略） |
+| `busy_by` | 空闲为 `null`；占用时为 `{"job_id","kind","title","since"}` |
+| `recommended` | 是否为当前推荐主适配器 |
+
+**列表级字段**：
+
+- `external_only`：当前是否启用仅外置 USB 模式（`BT_EXTERNAL_ONLY`）。
+- `ignored_internal`：仅当 `BT_EXTERNAL_ONLY=true` 且存在 `location=internal` 的控制器时出现（`omitempty`）。
+- `recommended`：优先 `BT_DEFAULT_ADAPTER`（存在于列表时）；否则依次选择“已上电且空闲的双模 BT 5.x（`version>=9`）”→“已上电且空闲的双模”→“已上电且空闲”→ 列表首个适配器；列表为空时为 `""`。
+- `default`：优先 `BT_DEFAULT_ADAPTER`（存在于列表时），否则同 `recommended`；列表为空且 `BT_EXTERNAL_ONLY=false` 时为 `hci0`，`BT_EXTERNAL_ONLY=true` 时可为 `""`。
+- 适配器按 `hciN` 数字升序排列。helper 失败返回 `502`。适配器枚举结果缓存 2 秒（含租约状态刷新）。
+
+**`SnifferDevice`（`sniffers[]` 元素）**：
+
+```json
+{
+  "kind": "nrf-sniffer-ble",
+  "name": "Nordic nRF Sniffer for Bluetooth LE",
+  "vid": "1915",
+  "pid": "522a",
+  "product": "nRF Sniffer for Bluetooth LE",
+  "manufacturer": "Nordic Semiconductor ASA",
+  "ports": ["/dev/ttyACM0", "/dev/ttyACM1"],
+  "note_zh": "这是 OTA 空口抓包串口设备（不是 hciN 控制器），供 Wireshark/tshark 的 nrf_sniffer_ble extcap 使用。",
+  "note_en": "This is an over-the-air capture serial device (not an hciN controller) used by the Wireshark/tshark nrf_sniffer_ble extcap."
+}
+```
+
+| 字段 | 说明 |
+| --- | --- |
+| `kind` | `nrf-sniffer-ble`（`1915:522a` 或 product 含 `nRF Sniffer`）、`ubertooth`（`1d50:6002`）、`ti-sniffle`（VID `0451` 且 product 含 `CC1352`/`CC2652`，或 product 含 `sniffle`） |
+| `name` / `vid` / `pid` / `product` / `manufacturer` / `serial` | 设备标识与 USB 描述符信息（`vid`/`pid` 小写十六进制；`product`/`manufacturer`/`serial` 为空时省略；`serial` 非空时出现） |
+| `ports` | 该 USB 设备下发现的 `/dev/ttyACM*` / `/dev/ttyUSB*` 串口路径（排序、去重；无串口时为 `[]`） |
+| `note_zh` / `note_en` | 双语提示：说明它是旁路空口抓包设备而非 `hciN` 控制器 |
+
+`sniffers` 由只读扫描 `/sys/bus/usb/devices/*` 得出，不打开串口；无设备或非 Linux 环境返回 `[]`（`null` 不会出现）。设备需通过 Compose 的 `/dev:/dev` 挂载才能在容器内访问对应串口。
+
+**`CapabilitiesSummary`**：
+
+| 字段 | 说明 |
+| --- | --- |
+| `topology` | `none` / `ble-only` / `bredr-only` / `single-dual` / `dual-plus-fixture` / `multi-dual` |
+| `summary_zh` / `summary_en` | 当前拓扑的中英文可读摘要（含角色推荐或“仅检测到内置蓝牙已忽略”提示） |
+| `external_only` / `ignored_internal_count` | 是否仅外置模式，以及被忽略的内置控制器数量 |
+| `primary_br` / `primary_ble` / `fixture_host` | 推荐的主测 BR/EDR 卡、主测 BLE 卡与 Fixture 承载卡（可省略） |
+| `dual_count` / `bredr_count` / `le_count` / `ble_only_count` | 各类适配器数量 |
+| `features` | 以特性 ID 为键的 `FeatureCapability` 映射，包含 `scan-both`、`scan-bredr`、`scan-le`、`inspect-bredr`、`inspect-le`、`ble-fixture`、`ble-fixture-loopback`、`hci-capture` 与 8 个测试用例 ID（`br-sdp`、`br-channel`、`l2ping`、`ble-read`、`ble-cycle`、`ble-write-command`、`ble-write`、`gatt-audit`） |
+
+**`FeatureCapability`**：
+
+| 字段 | 说明 |
+| --- | --- |
+| `id` | 特性/用例 ID |
+| `title_zh` / `title_en` | 双语标题 |
+| `category` / `category_zh` / `category_en` | 分类标识与双语标签（如 `dos-bounded`、`discovery`、`fixture`、`capture`） |
+| `is_dos` | 是否属于有界 DoS 压测（`true` 表示压测类；只读审计、连通性探测、扫描识别与 Fixture 为 `false`） |
+| `transport` | `BR/EDR` / `BLE` / `Dual` / `System` 等 |
+| `available` | 当前硬件与工具链下是否可用 |
+| `status` | `ready` / `degraded` / `unavailable`（例如仅 1 块 BLE 卡时 `ble-fixture-loopback` 为 `degraded`；未上电的 BLE 适配器会使 BLE 用例为 `degraded`；`hci-capture` 不可用时为 `degraded`） |
+| `reason_zh` / `reason_en` | 不可用或降级的中英文原因（可省略） |
+| `eligible_adapters` | 可用于该特性的适配器 ID 数组（无则 `[]`） |
+| `recommended_adapter` | 推荐适配器 ID（可省略） |
 
 ---
 
@@ -185,7 +367,7 @@ Fixture 模式在该适配器上运行 BlueZ GATT Application + BLE Advertisemen
 
 | 字段 | 类型 | 默认 | 约束 |
 | --- | --- | --- | --- |
-| `adapter` | string | 默认适配器 | `hciN` 且必须存在；建议使用独立的 BLE 适配器（如 nRF52840 Zephyr HCI） |
+| `adapter` | string | 默认适配器 | `hciN` 且必须存在，且 `supports_le=true`、`supports_peripheral=true`（否则 `400 field: adapter`）；建议使用独立的 BLE 适配器（如 nRF52840 Zephyr HCI） |
 | `name` | string | `BTFixture` | 1–20 字节可打印 ASCII |
 
 成功返回 `200` 与 Fixture 状态（已完成 GATT 注册与广播）；适配器已被扫描/Fixture 占用返回 `409`；helper/D-Bus 失败返回 `502`。
@@ -227,7 +409,7 @@ Fixture 模式在该适配器上运行 BlueZ GATT Application + BLE Advertisemen
 
 发现类型：`ADAPTER-DISCOVERABLE`（warn）、`ADAPTER-PAIRABLE`（warn）、`DEVICE-LEGACY-PAIRING`（warn）、`SCAN-NO-DEVICES`（info）、`SCAN-BASELINE`（pass）。
 
-错误：`400`（参数/适配器不存在/`transport` 非法）、`409`（适配器被占用）、`502`（helper/BlueZ 失败）。
+错误：`400`（参数/适配器不存在/`transport` 非法/适配器传输能力不匹配）、`409`（适配器被占用）、`502`（helper/BlueZ 失败）。传输能力校验：`transport=bredr` 要求 `supports_bredr=true`（否则 `400 field: adapter`）；`transport=le` 要求 `supports_le=true`（否则 `400 field: adapter`）；`transport=both` 要求同时支持 BR/EDR 与 LE，即 `transport_mode=dual`（否则 `400 field: transport`，消息会建议可用的 `transport=le` 或 `bredr`）。
 
 ```bash
 curl -s -X POST http://127.0.0.1:18081/api/v1/scan \
@@ -250,14 +432,16 @@ curl -s -X POST http://127.0.0.1:18081/api/v1/scan \
 | `transport` | string | `auto` | `auto` / `bredr` / `le` |
 | `audit` | bool | `false`（前端默认 `true`） | 仅 BLE 使用：是否对可读特征做最多 64 次只读审计 |
 
-`transport=auto` 的判定：若最近一次扫描缓存中存在该地址且其传输类型为 `bredr` 或 `dual`，选择 `bredr`；否则（含 `le` 或未知）选择 `le`。
+- `transport=auto` 的判定：若最近一次扫描缓存中存在该地址且其传输类型为 `bredr` 或 `dual`，选择 `bredr`；否则（含 `le` 或未知）选择 `le`。
+- `transport=bredr` 要求所选适配器 `supports_bredr=true`，`transport=le` 要求 `supports_le=true`，否则返回 `400 field: adapter`（消息说明适配器的 `transport_mode` 并提示选择双模/对应模式适配器）。
+- BR/EDR 路径（`transport=bredr`）在 `name` 为空时会尽力通过 `hcitool -i <adapter> name <address>`（超时 3 秒）解析远端设备名；`hcitool` 缺失、超时或输出无效时静默忽略，不会导致 `inspect` 失败。
 
 响应 `200` 为 `InspectResult`：
 
 | 字段 | 说明 |
 | --- | --- |
 | `address` / `adapter` / `transport` | 目标与所用路径 |
-| `name` | 设备名（来自缓存或 GATT 路径） |
+| `name` | 设备名（来自扫描缓存、GATT 路径，或 BR/EDR 路径下尽力通过 `hcitool -i <adapter> name <address>` 解析；`hcitool` 失败/超时不影响结果） |
 | `sdp` | BR/EDR 结果：`{services:[{name, handle, classes:[{uuid, name, uuid16}], psm, rfcomm_channel, protocol}], raw?, warning?}` |
 | `gatt` | BLE 结果：`{connected, services:[{uuid, description, handle, characteristics:[{uuid, description, handle, properties, max_write_without_response_size, descriptors}]}], read_audit:[{uuid, handle, service_uuid, ok, value_hex, error}]}` |
 | `findings` | 发现数组（含适配器可发现/可配对，以及 SDP/GATT 发现） |
@@ -267,7 +451,7 @@ curl -s -X POST http://127.0.0.1:18081/api/v1/scan \
 - BR/EDR 使用 `sdptool -i <adapter> browse --xml <address>`（20 秒超时），最多解析 256 条 XML 记录；对 HID、OBEX、PAN、SAP、MAP、SPP 等高风险 Profile 生成发现（warn/high），无命中时 `SDP-BASELINE`（pass），无记录时 `SDP-NO-SERVICES`（info）。
 - BLE 使用 helper `gatt-inspect --adapter <adapter> --address <address> --timeout 8 [--audit --max-reads 64]`（Go 端 30 秒超时），只读、不配对、不写入、不订阅。发现包括 `GATT-HID-SERVICE`（high）、`GATT-WRITABLE`（warn）、`GATT-READ-WITHOUT-PAIRING`（info）、`GATT-AUTH-ENFORCED`（pass）、`GATT-AUDIT-NO-READ`（info）、`GATT-BASELINE`（pass）、`GATT-NO-SERVICES`（info）。
 
-错误：`400`（参数/适配器不存在）、`409`（适配器占用）、`502`（`sdptool` 失败/目标无响应/helper 失败）。`sdptool` 报告 `failed to connect`、`host is down` 或 `connection refused` 时统一返回 `502`。
+错误：`400`（参数/适配器不存在/适配器传输能力不匹配）、`409`（适配器占用）、`502`（`sdptool` 失败/目标无响应/helper 失败）。`sdptool` 报告 `failed to connect`、`host is down` 或 `connection refused` 时统一返回 `502`。
 
 ```bash
 curl -s -X POST http://127.0.0.1:18081/api/v1/inspect \
@@ -279,7 +463,7 @@ curl -s -X POST http://127.0.0.1:18081/api/v1/inspect \
 
 ## 有界测试任务
 
-所有 `POST /api/v1/tests/<case>` 成功时返回 `202 Accepted` 与 `{"job": Snapshot}`；任务异步执行并占用指定适配器直到结束。参数校验失败或适配器不存在/不满足条件返回 `400`；适配器已被占用返回 `409`。BLE 用例（`ble-read`、`ble-cycle`、`ble-write-command`、`ble-write`、`gatt-audit`）要求适配器已上电（`powered=true`）；BR/EDR 用例（`br-sdp`、`br-channel`）要求适配器有本地蓝牙地址。
+所有 `POST /api/v1/tests/<case>` 成功时返回 `202 Accepted` 与 `{"job": Snapshot}`；任务异步执行并占用指定适配器直到结束。参数校验失败、适配器不存在或传输能力不匹配返回 `400`（`field: adapter`）；适配器已被占用返回 `409`。BR/EDR 用例（`br-sdp`、`br-channel`、`l2ping`）要求适配器 `supports_bredr=true` 且有本地蓝牙地址；BLE 用例（`ble-read`、`ble-cycle`、`ble-write-command`、`ble-write`、`gatt-audit`）要求适配器 `supports_le=true` 且已上电（`powered=true`）；不满足时返回 `400`，消息包含适配器的 `transport_mode` 并提示改选双模/对应模式的适配器。
 
 ### `POST /api/v1/tests/br-sdp`
 

@@ -386,7 +386,17 @@ func EvaluateCapabilities(
 	}
 
 	// Discovery & inspection features.
+	// scan-both runs on a dual-mode controller; prefer the PrimaryBR pick when it
+	// is dual-mode so a BT 5.x dual-primary adapter wins over an older 4.0 dongle.
 	scanBothRec := pickFirstFreeOrAny(adapters, dualIDs)
+	if summary.PrimaryBR != "" {
+		for _, id := range dualIDs {
+			if id == summary.PrimaryBR {
+				scanBothRec = summary.PrimaryBR
+				break
+			}
+		}
+	}
 	addFeature(FeatureCapability{
 		ID:                 "scan-both",
 		TitleZH:            "双模设备扫描 (Both)",

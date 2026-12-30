@@ -46,6 +46,35 @@ func TestAdaptersHonorsConfiguredDefaultAdapter(t *testing.T) {
 	}
 }
 
+func TestClassifySnifferUSB(t *testing.T) {
+	cases := []struct {
+		name              string
+		vid, pid, product string
+		wantKind          string
+		wantOK            bool
+	}{
+		{"nrf sniffer vid/pid", "1915", "522a", "nRF Sniffer for Bluetooth LE", "nrf-sniffer-ble", true},
+		{"nrf sniffer product string", "1915", "0001", "nRF Sniffer for Bluetooth LE", "nrf-sniffer-ble", true},
+		{"ubertooth one", "1d50", "6002", "Ubertooth One", "ubertooth", true},
+		{"ti sniffle product string", "0451", "beef", "Sniffle Firmware", "ti-sniffle", true},
+		{"ti launchpad cc1352", "0451", "1234", "TI CC1352P LaunchPad", "ti-sniffle", true},
+		{"normal bt adapter", "0bda", "887b", "Bluetooth Radio", "", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			kind, gotName, noteZH, noteEN, ok := classifySnifferUSB(tc.vid, tc.pid, tc.product, "")
+			if ok != tc.wantOK || kind != tc.wantKind {
+				t.Fatalf("classifySnifferUSB(%s:%s %q) = kind=%q ok=%v, want kind=%q ok=%v",
+					tc.vid, tc.pid, tc.product, kind, ok, tc.wantKind, tc.wantOK)
+			}
+			if ok && (gotName == "" || noteZH == "" || noteEN == "") {
+				t.Fatalf("expected name and notes for %s:%s, got name=%q zh=%q en=%q",
+					tc.vid, tc.pid, gotName, noteZH, noteEN)
+			}
+		})
+	}
+}
+
 func TestNormalizeScanRequest(t *testing.T) {
 	req := ScanRequest{Transport: "", Duration: 0}
 	if err := req.Normalize("hci0"); err != nil {
@@ -577,6 +606,9 @@ hci0:	Primary controller
 	full := EvaluateCapabilities([]Adapter{a0, a1, a2}, "", true, "", true, "", map[string]bool{"sdptool": true, "l2ping": true})
 	if full.Topology != "dual-plus-fixture" || full.FixtureHost != "hci2" || full.PrimaryBLE != "hci0" || full.PrimaryBR != "hci0" {
 		t.Fatalf("unexpected full topology: %+v", full)
+	}
+	if got := full.Features["scan-both"].RecommendedAdapter; got != "hci0" {
+		t.Fatalf("scan-both should recommend dual-primary hci0 (BT 5.3) over hci1 (BT 4.0), got %q", got)
 	}
 	if !full.Features["br-sdp"].Available || !full.Features["ble-fixture-loopback"].Available || !full.Features["hci-capture"].Available {
 		t.Fatalf("expected all features ready in full topology: %+v", full.Features)

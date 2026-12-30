@@ -11,7 +11,7 @@
 | `worker.log` | 流式 helper 负载或 `l2ping` 启动时创建并追加 | 底层过程原始 stdout 行与带 `[stderr]` 前缀的 stderr 行（ANSI 未在此处理；任务日志会清理）。`gatt-audit` 使用同步 helper，不生成该文件 |
 | `result.json` | 任务封装证据时 | 结构化测试结果 `TestResult`（状态、目标、耗时、指标、发现、判读、抓包摘要、错误、版本、`data` 等） |
 | `report.md` | 任务封装证据时 | 人类可读 Markdown 报告（计划、摘要、发现、HCI 抓包摘要、判读边界、证据文件说明） |
-| `capture.btsnoop` | `BT_ENABLE_CAPTURE=true` 且 `btmon` 正常启动并产出 ≥16 字节文件时 | 主机—控制器 HCI 抓包（btsnoop 格式）；分析成功后 `result.capture="capture.btsnoop"` 并写入 `result.capture_summary` |
+| `capture.btsnoop` | `BT_ENABLE_CAPTURE=true`、`btmon -i <adapter> -w <path>` 正常启动并产出 ≥16 字节文件时 | 所选适配器的主机—控制器 HCI 抓包（btsnoop 格式）；分析成功后 `result.capture="capture.btsnoop"` 并写入 `result.capture_summary`。若 `btmon` 缺失、无权限或启动即退出，任务自动降级为无抓包模式继续执行，不生成该文件，并在 `result.interpretation` 记录降级原因 |
 | `manifest.json` | 任务封装证据时（最后写入） | SHA-256 清单：`{run_id, algorithm:"sha256", created_at, files:[{name, size, sha256}]}`，列出除自身外的所有普通文件 |
 
 说明：
@@ -19,6 +19,8 @@
 - `manifest.json` 不包含自哈希；API 在 `GET /runs/{id}` 的 `files` 中会实时计算并返回 `manifest.json` 自身的 SHA-256。
 - `*.tmp` 文件不会进入 manifest，校验时也忽略。
 - 若 `sealRun` 自身失败，运行可能缺少 `result.json`/`report.md`/`manifest.json` 中的一个或多个；`GET /runs` 会跳过缺少有效 `result.json` 的目录。
+- **抓包降级与失败的区别**：`btmon` 在任务启动阶段不可用（未安装、无 root/`CAP_NET_ADMIN`、`BT_ENABLE_CAPTURE=false` 或 250 ms 宽限期内提前退出）时，任务不失败，正常完成工作负载并继续封装证据（无 `capture.btsnoop`），`result.interpretation` 追加“HCI 抓包未启用或不可用（…），本次任务已降级为无抓包模式继续执行。”；若 `btmon` 已成功启动但在任务结束时未产出 ≥16 字节文件，则该次运行标记为 `failed` 并在 `result.error` 记录抓包错误。
+- `btmon -i <adapter>` 将抓包限定到任务所选适配器，因此多适配器主机上的 `capture.btsnoop` 不包含其它控制器或外部串口 OTA 嗅探器（nRF Sniffer/Ubertooth/TI Sniffle）的流量；外部嗅探器的抓包不会自动写入运行目录。
 - 任务在获取租约前创建目录；若租约冲突（`409`）或任务启动失败，目录会被删除。
 - 运行文件下载仅允许上述 7 个文件名（`GET /runs/{id}/files/<name>`）；其它名称返回 `400`。
 
@@ -206,7 +208,7 @@
 
 - 本次为有界正常协议负载/探测，不含畸形帧注入、任意链路层控制报文或射频干扰；`completed` 不代表目标 DoS 或业务不可用。
 - 速率是 API/提交调度预算，不是实测空口 PPS；实际完成数可能低于预算。
-- `capture.btsnoop` 是本机主机—控制器 HCI 视角，不是独立空口抓包；未安排独立业务探针时保留证据缺口。
+- `capture.btsnoop` 是本机主机—控制器 HCI 视角（`btmon -i <adapter> -w` 按所选适配器采集），不是独立空口抓包；若因 `btmon` 不可用而自动降级为无抓包模式，判读中会记录降级原因；未安排独立业务探针或外部空口嗅探时保留证据缺口。
 - `verify` / 证据清单只证明文件与 SHA-256 一致，不证明空口到达、目标内部状态或业务无故障。
 
 用例特定说明摘录：

@@ -15,11 +15,13 @@
 ## 核心亮点
 
 - **单容器零外部依赖服务**：Go 标准库后端 + `go:embed` 内嵌 Vue 3 控制台，无数据库/消息队列；数据与证据持久化到 `/data` 卷，任务与任务日志保存在内存。
-- **11 个功能页面 / 8 类有界测试用例**：测试流程（图形化操作与验证）、扫描与识别、BR/EDR（`br-sdp`、`br-channel`、`l2ping`）、BLE（`ble-read`、`ble-cycle`、`ble-write-command`、`ble-write`、`gatt-audit`）、**BLE Fixture 模式**、BTSnoop 抓包分析、证据与运行记录、任务中心、系统与工具链、硬件与适配器指南。
+- **内置完整 Docker 工具链**：镜像内置 `bluez`、`btmon`、`sdptool`、`l2ping`、`hcitool`、`tshark`、`tcpdump`、`python3-dbus`、`python3-gi`、`python3-serial`、`bleak 3.0.2`、`usbutils`、`pciutils`、`jq` 与 `rfkill`；Compose 透传 `/dev:/dev`，热插拔 `/dev/ttyACM*` 串口嗅探器在容器内即插即用。
+- **主动硬件与嗅探器检测**：`BT_EXTERNAL_ONLY=true` 默认忽略宿主机板载/内置蓝牙，仅使用外置可插拔 USB Dongle；通过 `btmgmt info` 区分双模与纯 BLE 卡并自动推荐主测卡与 Fixture 承载卡；自动识别 USB 串口 OTA 嗅探器（Nordic nRF Sniffer `1915:522a`、Ubertooth One `1d50:6002`、TI Sniffle），在 `/api/v1/adapters`、`/api/v1/system` 的 `sniffers` 字段及控制台展示。
+- **11 个功能页面 / 8 类有界测试用例**：测试流程（图形化操作与验证）、扫描与识别、BR/EDR（`br-sdp`、`br-channel`、`l2ping`）、BLE（`ble-read`、`ble-cycle`、`ble-write-command`、`ble-write`、`gatt-audit`）、**BLE Fixture 模式**、BTSnoop 抓包分析、证据与运行记录、任务中心、系统与工具链、硬件与适配器指南。控制台与 API 对每个用例明确标注 **DoS 压测 / 非 DoS 只读或连通性探测** 分类。
 - **有界负载与硬上限**：所有负载受速率、持续时间、最大操作数、循环次数与任务超时多重约束；危险写操作需要显式确认（`confirm_fixture` / `confirm`）；不提供任意帧注入或恶意载荷模板。
 - **适配器独占租约**：进程内 per-`hciN` 租约保证同一适配器同一时间只运行一个扫描、识别或测试任务，冲突返回 `409` 并显示占用任务。
 - **证据包与完整性校验**：每次测试生成带 `plan.json`、`events.jsonl`、`worker.log`、`result.json`、`report.md`、`capture.btsnoop`、`manifest.json` 的运行目录；`verify` 复核 SHA-256 清单，`completed` 不夸大为目标 DoS 或业务影响结论。
-- **HCI 抓包与离线分析**：可自动用 `btmon` 记录主机—控制器 HCI 视角的 `capture.btsnoop`，并对上传或运行内抓包解析 HCI 命令/事件、LE Meta、ATT/SMP 操作与时间范围；兼容 BlueZ monitor（datalink 2001）与标准 HCI H4（datalink 1001）等格式。
+- **HCI 抓包与离线分析**：可自动用 `btmon -i <adapter> -w capture.btsnoop` 按所选适配器记录主机—控制器 HCI 视角抓包（`btmon` 不可用或权限不足时自动降级为无抓包模式继续执行）；并对上传或运行内抓包解析 HCI 命令/事件、LE Meta、ATT/SMP 操作与时间范围；兼容 BlueZ monitor（datalink 2001）与标准 HCI H4（datalink 1001）等格式。
 - **现代化响应式控制台**：桌面 / 平板 / 移动端自适应，中英双语、浅色 / 深色主题；任务日志实时轮询、证据文件查看与校验。
 - **可选安全加固**：支持 `BT_API_TOKEN` 令牌鉴权（`Authorization: Bearer` 或 `X-API-Key`，`/api/v1/health` 豁免）、写请求同源校验（跨源返回 `403`）、路径白名单与上传大小限制。
 
@@ -29,15 +31,15 @@
 | --- | --- | --- |
 | 总览 | 运行状态、版本、适配器与快捷入口 | Go + 前端状态轮询 |
 | 测试流程（操作与验证流程） | 图形化六步流程：环境与适配器 → 准备 Fixture/目标 → 执行测试 → HCI 抓包 → 校验证据清单 → 报告归档；支持 BLE / BR/EDR 路径切换、实时步骤状态、一键启动/停止 Fixture、扫描候选设备设为目标、场景跳转、SHA-256 校验与证据链路可视化 | 前端流程视图 + 现有系统 / Fixture / 扫描 / 运行 / 校验 API |
-| 扫描与识别（Scan & Inspect） | 在指定适配器上执行 3–30 秒 BR/EDR / BLE / 双模发现；展示设备地址、名称、RSSI、厂商、传输类型、配对状态、Legacy Pairing 提示；持久化最近一次扫描；对目标执行 BR/EDR SDP 枚举或 BLE GATT 枚举（可选只读审计）并给出安全评级 | BlueZ D-Bus（Python helper）、`sdptool`、Bleak |
+| 扫描与识别（Scan & Inspect） | 在指定适配器上执行 3–30 秒 BR/EDR / BLE / 双模发现（适配器传输能力不匹配时返回 `400`）；展示设备地址、名称、RSSI、厂商、传输类型、配对状态、Legacy Pairing 提示；持久化最近一次扫描；对目标执行 BR/EDR SDP 枚举（尽力通过 `hcitool` 解析远端设备名）或 BLE GATT 枚举（可选只读审计）并给出安全评级 | BlueZ D-Bus（Python helper）、`sdptool`、`hcitool`、Bleak |
 | BR/EDR 经典蓝牙测试 | `br-sdp`：在 SDP PSM 1 上有界发送 ServiceSearch 并核对响应；`br-channel`：循环建立/保持/关闭到 SDP PSM 1 的 L2CAP 信道；`l2ping`：限次 L2CAP Echo 回显，统计 RTT 与丢包 | Python helper（原生 L2CAP/SDP socket）、`l2ping` |
 | BLE 低功耗蓝牙测试 | `ble-read`：对已确认特征有界重复读取；`ble-cycle`：串行 LE 连接/保持/断开循环；`ble-write-command`：固定测试 Fixture 的 8 字节 `BTDS+seq` 无响应写与同链路探针；`ble-write`：带显式确认的通用有界 GATT 写入；`gatt-audit`：不配对只读 GATT 服务枚举与限次读取审计 | Bleak 3.0.2（Python helper） |
-| BLE Fixture 模式 | 在选定适配器上一键启动/停止固定 BlueZ GATT Fixture（测试服务、写入/回读特征、探针特征、设备信息服务）与可连接广播；实时显示目标地址、写入计数与末次 `BTDS` 序号，供另一只适配器执行全部 BLE 正例 | BlueZ D-Bus（Python helper `fixture` 常驻子命令）+ 适配器租约 |
-| 抓包分析（BTSnoop） | 上传 `.btsnoop` 或分析某次运行的 `capture.btsnoop`；统计 HCI 命令/事件/ACL/SCO/ISO、Top 命令与事件、LE Meta、ATT 与 SMP 操作、时间范围与警告 | Go 原生解析器 |
+| BLE Fixture 模式 | 在选定适配器上一键启动/停止固定 BlueZ GATT Fixture（测试服务、写入/回读特征、探针特征、设备信息服务）与可连接广播；实时显示目标地址、写入计数与末次 `BTDS` 序号，供另一只适配器执行全部 BLE 正例 | BlueZ D-Bus（Python helper `fixture` 常驻子命令，`--parent-pid` 父进程存活检测）+ 适配器租约 |
+| 抓包分析（BTSnoop） | 上传 `.btsnoop` 或分析某次运行的 `capture.btsnoop`（任务内由 `btmon -i <adapter> -w` 产生，启动失败时优雅降级）；统计 HCI 命令/事件/ACL/SCO/ISO、Top 命令与事件、LE Meta、ATT 与 SMP 操作、时间范围与警告 | Go 原生解析器 + `btmon` |
 | 证据与运行记录 | 列出历史运行与安全评级；查看 `result.json` / `plan.json` / 文件清单；Markdown 报告预览；文件下载（白名单）；SHA-256 清单校验；删除运行目录 | Go + 文件系统 |
 | 任务中心 | 查看运行中/已完成任务、轮询增量日志、取消任务；任务内存保留最近 100 个 | Go 内存任务管理器 |
-| 系统与工具链 | 版本、主机、内核、架构、UID、适配器列表、抓包可用性、Python helper 与 Bleak 状态、11 项外部工具探测（缓存 20 秒）、存储路径 | 并发探测 + 缓存 |
-| 硬件与适配器指南 | CSR 4.0 / 蓝牙 5.0 / nRF52840（Zephyr HCI）角色矩阵、适配器独占规则、USB 直通与宿主机 BlueZ 准备步骤 | 前端静态指南 |
+| 系统与工具链 | 版本、主机、内核、架构、UID、适配器列表与 `ignored_internal`、自动探测的串口 OTA 嗅探器 `sniffers`、硬件拓扑与逐用例能力矩阵 `capabilities`、抓包可用性、Python helper 与 Bleak 状态、11 项外部工具探测（缓存 20 秒）、存储路径 | 并发探测 + 缓存 + sysfs/USB 扫描 |
+| 硬件与适配器指南 | L1–L3+ 硬件套装分级、CSR 4.0 / 蓝牙 5.0 / nRF52840（Zephyr HCI）角色矩阵、nRF52840 三固件对照与 LFCLK 避坑、串口嗅探器说明、适配器独占规则、USB 直通与宿主机 BlueZ 准备步骤 | 前端指南 + 实时检测数据 |
 
 ### 8 类有界测试项目分类（是否 DoS）
 
@@ -70,7 +72,8 @@ flowchart LR
   API --> JOBS["job.Manager<br/>内存任务队列"]
   BT --> JOBS
   BT --> Helper["Python Helper<br/>bt_helper.py (D-Bus + Bleak)"]
-  BT --> SysTool["系统工具<br/>sdptool / l2ping / btmon"]
+  BT --> SysTool["系统工具<br/>sdptool / l2ping / btmon / hcitool / tshark"]
+  BT --> Sniffer["USB 串口 OTA 嗅探器<br/>/dev/ttyACM* (/dev:/dev 透传)"]
   Helper --> DBus["宿主 system D-Bus<br/>/run/dbus -> bluetoothd"]
   DBus --> HCI["宿主机蓝牙适配器<br/>hci0 / hci1"]
   SysTool --> HCI
@@ -79,17 +82,19 @@ flowchart LR
 
 - **前后端一体**：Vue 3 构建产物通过 `go:embed all:dist` 内嵌进单一 Go 二进制，同一进程提供 SPA 与 `/api/v1`；`web/src/api.js` 统一封装 API 调用。
 - **后端仅用 Go 标准库**：`go.mod` 无第三方依赖；外部命令通过 `internal/sysop` 以参数数组方式执行（不经 shell），支持超时、进程组中断与强制终止。
-- **辅助程序协议**：同步操作（`adapters`、`scan`、`gatt-inspect`）返回单个 JSON 文档；有界负载（`br-sdp`、`br-channel`、`ble-read`、`ble-cycle`、`ble-write-command`、`ble-write`）以 stdout 逐行 JSON 事件流输出、stderr 记录日志，退出码 `0` 完成、`2` 需继续（`needs_continuation`）、`130` 中断、其它为错误退出。
+- **辅助程序协议**：同步操作（`adapters`、`scan`、`gatt-inspect`）返回单个 JSON 文档；有界负载（`br-sdp`、`br-channel`、`ble-read`、`ble-cycle`、`ble-write-command`、`ble-write`）与常驻 `fixture` 以 stdout 逐行 JSON 事件流输出、stderr 记录日志，退出码 `0` 完成、`2` 需继续（`needs_continuation`）、`130` 中断、其它为错误退出；helper 与 Fixture 通过 `--parent-pid` 检测 Go 父进程存活，父进程退出时自动结束并释放适配器。
 - **适配器租约**：`bluetooth.Manager` 维护内存租约表，`scan` / `inspect` 在请求期间持有同步租约，测试任务在启动前获取并在任务结束时释放；同一 `hciN` 冲突返回 `409`。
-- **证据流水线**：每个任务创建 `<BT_EVIDENCE_DIR>/<run_id>/` 目录，写入 `plan.json`、清空后续写入 `events.jsonl`、`worker.log`，执行结束后封装 `result.json`、`report.md` 与 `manifest.json`（SHA-256 清单）。
+- **证据流水线**：每个任务创建 `<BT_EVIDENCE_DIR>/<run_id>/` 目录，写入 `plan.json`、清空后续写入 `events.jsonl`、`worker.log`，执行结束后封装 `result.json`、`report.md` 与 `manifest.json`（SHA-256 清单）；任务内 HCI 抓包由 `btmon -i <adapter> -w` 限定到所选适配器，`btmon` 不可用或权限不足时自动降级为无抓包模式继续执行并在判读中记录。
+- **主动硬件探测**：`bluetooth.Manager` 结合 BlueZ D-Bus、`/sys/class/bluetooth`、`btmgmt info` 与 `/sys/bus/usb/devices`，识别外置/内置控制器、传输模式、角色建议与串口 OTA 嗅探器。
 - **存储分层**：最近扫描 `/data/scans/latest.json` 与运行证据 `/data/evidence/<run_id>` 持久化；任务快照和日志仅为内存态（每任务日志上限 512 KiB，ANSI 转义已清理）；`/data/captures` 为抓包预留路径。
 
 详见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 
 ## 硬件套装分级与选型（含固件对照）
 
-- **主机**：x86_64 Linux，Docker 24+ 与 Docker Compose v2；宿主机需运行 `bluetoothd`，适配器未被 `rfkill` 阻塞。容器以 `network_mode: host`、`privileged: true` 运行，挂载 `/run/dbus` 与 `/dev/bus/usb`。
-- **默认仅使用外置 USB Dongle（`BT_EXTERNAL_ONLY=true`）**：后端通过 sysfs（USB `removable=fixed` 与非 USB 总线）**自动忽略主机板载/内置蓝牙**，并结合 `btmgmt info` 自动识别每块外接卡是 **双模（`dual`）** 还是 **仅 BLE（`ble-only`）**，进而自动分配主测卡与 Fixture 承载卡、控制各测试项是否可用。
+- **主机**：x86_64 Linux（推荐 Ubuntu 22.04/24.04 宿主机；镜像固定基于 `ubuntu:24.04`），Docker 24+ 与 Docker Compose v2；宿主机需运行 `bluetoothd`，适配器未被 `rfkill` 阻塞。容器以 `network_mode: host`、`privileged: true` 运行，挂载 `/dev:/dev`、`/dev/bus/usb`、`/run/dbus` 与 `bt-data:/data`。
+- **默认仅使用外置 USB Dongle（`BT_EXTERNAL_ONLY=true`）**：后端通过 sysfs（USB `removable=fixed` 与非 USB 总线）**自动忽略主机板载/内置蓝牙**（在 `ignored_internal` 中透明列出），并结合 `btmgmt info` 自动识别每块外接卡是 **双模（`dual`）** 还是 **仅 BLE（`ble-only`）**，进而自动分配主测卡与 Fixture 承载卡、控制各测试项是否可用（`capabilities` 字段给出逐用例可用性与推荐适配器）。
+- **自动发现的串口 OTA 嗅探器**：蓝色 nRF52840 Sniffer（`1915:522a`）、Ubertooth One（`1d50:6002`）与 TI CC1352/CC2652 Sniffle 等 USB 串口旁路抓包设备不会作为 `hciN` 出现，但会在 `/api/v1/adapters`、`/api/v1/system` 的 `sniffers` 字段与系统页/硬件页展示其 VID:PID 与 `/dev/ttyACM*` 端口；`/dev:/dev` 挂载保证容器内可直接访问热插拔的串口设备。
 
 ### 推荐硬件套装分级（按需选购 / 拿取）
 
@@ -101,11 +106,11 @@ flowchart LR
 | **L3+ · 完整实验室四件套（4 卡）** | L3 + 1 × **CSR 4.0 USB Dongle** | 免刷（出厂标准 HCI 固件） | L3 全部功能 + **BR/EDR 独立副卡**（可与 5.x 双模卡并行跑 BR/EDR 任务、老芯片兼容性对比，或临时充当 BR/EDR 被测对端） |
 
 > **nRF52840 固件避坑**：同一块 nRF52840 只能刷一种固件——
-> 1. **Zephyr `hci_usb`**（本工具 Fixture 必刷）：枚举为 `2fe3:000b` 标准 `hciN`（`ble-only`），直接被工具识别。
-> 2. **`nRF Sniffer for Bluetooth LE`**（空口抓包用）：仅出串口给 Wireshark extcap，**不会出现 `hciN`**，需单独一块板子。
+> 1. **Zephyr `hci_usb`**（本工具 Fixture 必刷）：枚举为 `2fe3:000b` 标准 `hciN`（`ble-only`），直接被工具识别。第三方无外部 32.768 kHz 晶振的 nRF52840 板（如红色 dongle 板）必须用 `CONFIG_CLOCK_CONTROL_NRF_K32SRC_RC=y` 重新编译刷写；否则可能枚举为 `hciN` 且 `fixture_ready` 成功，但 `btmon` 看不到任何 TX/RX 广播报文。
+> 2. **`nRF Sniffer for Bluetooth LE`**（空口抓包用）：仅出串口（`/dev/ttyACM*`）给 Wireshark extcap，**不会出现 `hciN`**，需单独一块板子；工具会在 `sniffers` 字段自动识别。
 > 3. **`nRF52 Connectivity`**（不要刷）：仅供 nRF Connect 串口 API 使用，本工具无法识别。
 >
-> 详见 [docs/HARDWARE.md](docs/HARDWARE.md)（含选型避坑、刷机要点与 USB 2.0 延长线防干扰建议）。
+> 详见 [docs/HARDWARE.md](docs/HARDWARE.md)（含 Zephyr `hci_usb` 编译/DFU 刷机配方、选型避坑与 USB 2.0 延长线防干扰建议）。
 
 - **网络模式**：容器共享宿主机网络命名空间（蓝牙适配器与 HCI socket 位于宿主机网络命名空间），默认监听 `0.0.0.0:18081`，与 WiFi Test Tool 默认端口 `18080` 区分。
 - **运行边界**：容器不修改宿主机内核、驱动或 `bluetoothd` 状态；不执行 `rfkill unblock` 或重启 `bluetoothd`；适配器上电由后端在正常扫描时按需完成。
@@ -136,9 +141,8 @@ cd Bluetooth_Test_Tool
 # 可选：复制配置模板并按需修改
 cp .env.example .env
 
-# 构建并启动单容器
-docker compose -f deploy/docker/docker-compose.yml --env-file .env build
-docker compose -f deploy/docker/docker-compose.yml --env-file .env up -d
+# 单命令构建并启动单容器（等价于先 build 再 up -d）
+docker compose -f deploy/docker/docker-compose.yml --env-file .env up -d --build
 
 # 访问控制台：http://<host>:18081
 ```
@@ -252,7 +256,7 @@ curl -s -X POST http://127.0.0.1:18081/api/v1/analysis/btsnoop \
 | `BT_RUN_DIR` | `/run/bluetooth-test-tool` | 运行时目录（停止标记文件、上传临时文件等） |
 | `BT_HELPER` | `/opt/bt-helper/bt_helper.py` | Python 辅助脚本路径 |
 | `BT_HELPER_PYTHON` | `/opt/bt-helper/venv/bin/python` | 运行辅助脚本的 Python 解释器（容器内 venv，含 bleak 3.0.2 与系统 python3-dbus） |
-| `BT_ENABLE_CAPTURE` | `true` | 是否在每个负载任务期间启动 `btmon -i <adapter> -w capture.btsnoop`；`0/false/no/off` 关闭，无权限/缺工具时自动优雅降级 |
+| `BT_ENABLE_CAPTURE` | `true` | 是否在每个负载任务期间启动 `btmon -i <adapter> -w capture.btsnoop`；`0/false/no/off` 关闭；`btmon` 缺失、无权限或启动即退出时自动降级为无抓包模式继续任务（判读中记录原因，不生成 `capture.btsnoop`） |
 | `BT_EXTERNAL_ONLY` | `true` | 默认仅使用外接可插拔 USB Dongle，自动忽略主机板载/内置蓝牙控制器（`removable=fixed` 或非 USB 总线）；设 `false` 可包含内置蓝牙 |
 | `BT_DEFAULT_ADAPTER` | 空（自动） | 可选默认适配器（如 `hci1`）；留空时后端自动优先选择外置 BT 5.x 双模卡作为主测卡、外置 BLE-only（Zephyr `hci_usb`）作为 Fixture 承载卡 |
 | `TZ` | `Asia/Shanghai` | 容器时区 |
@@ -261,7 +265,21 @@ curl -s -X POST http://127.0.0.1:18081/api/v1/analysis/btsnoop \
 | `BT_GO_MIRROR` / `BT_NODE_MIRROR` / `BT_NPM_REGISTRY` / `BT_PIP_INDEX_URL` | 官方源 | 构建阶段 Go / Node / npm / pip 下载源（`install.sh --mirror cn` 自动写入国内镜像） |
 | `BT_VERSION` / `BT_REVISION` / `BT_SOURCE` | `0.1.0` / `unknown` / 仓库地址 | 镜像 OCI 标签元数据 |
 
-固定运行参数（非环境变量）：单次 JSON 请求体上限 4 MiB；BTSnoop 上传上限 64 MiB（multipart 总限制 72 MiB）；任务保留上限 100 条；单任务日志上限 512 KiB；`adapters` helper 超时 10 秒、`scan` 超时 `duration + 20` 秒、`gatt-inspect` 超时 30 秒、helper 依赖探测 8 秒；优雅退出等待 15 秒。
+固定运行参数（非环境变量）：单次 JSON 请求体上限 4 MiB；BTSnoop 上传上限 64 MiB（multipart 总限制 72 MiB）；任务保留上限 100 条；单任务日志上限 512 KiB；`adapters` helper 超时 10 秒、`scan` 超时 `duration + 20` 秒、`gatt-inspect` 超时 30 秒、helper 依赖探测 8 秒；优雅退出 `ShutdownGrace` 为 15 秒（HTTP 关闭与任务排空各自使用独立超时，Compose `stop_grace_period: 25s` 为其留出余量）。
+
+## Docker 镜像内置工具链
+
+镜像运行时阶段（`deploy/docker/Dockerfile`，基于 `ubuntu:24.04`）内置以下工具，无需在宿主机安装或额外装包：
+
+| 工具 / 包 | 用途 |
+| --- | --- |
+| `bluez`（`bluetoothctl`、`btmgmt`、`btmon`、`sdptool`、`l2ping`、`hcitool`、`hciconfig`）、`bluez-tools` | 适配器管理、SDP 识别、L2CAP Ping、主机—控制器 HCI 抓包、远端设备名查询 |
+| `tshark`、`tcpdump` | 抓包查看/转换与通用抓包（安装 `tshark` 时已预置非交互 debconf 设置，避免 setuid 提示） |
+| `python3`、`python3-venv`、`python3-dbus`、`python3-gi`、`python3-serial` | Python helper 运行环境：D-Bus/BlueZ 绑定与串口设备访问（`/dev/ttyACM*`） |
+| `bleak 3.0.2`（`/opt/bt-helper/venv`，`--system-site-packages`） | BLE GATT 扫描、识别、读写与 Fixture 负载 |
+| `usbutils`、`pciutils`、`iproute2`、`procps`、`psmisc`、`rfkill`、`jq`、`curl`、`ca-certificates` | USB/PCI 设备排查、进程与网络诊断、JSON 处理、健康检查与 HTTPS |
+
+Compose 将 `/dev:/dev`、`/dev/bus/usb:/dev/bus/usb` 与 `/run/dbus:/run/dbus` 挂载进容器，因此宿主机插入的 USB 蓝牙 Dongle、热插拔的 `/dev/ttyACM*` 串口嗅探器与 `bluetoothd` 的 system D-Bus socket 在容器内均可直接访问；`entrypoint.sh` 启动时会打印可见的 `hciN` 适配器、`/dev/ttyACM*`/`/dev/ttyUSB*` 串口设备与 `tshark` 版本。
 
 ## 数据与证据布局
 
@@ -284,11 +302,29 @@ curl -s -X POST http://127.0.0.1:18081/api/v1/analysis/btsnoop \
 - **通用写入的语义**：`ble-write` 由操作员指定特征、载荷与模式并要求显式确认；写入成功（`with` 模式下目标 GATT 响应确认）不等于业务处理成功；`without` 模式无响应确认。
 - **GATT 审计为只读且不配对**：`gatt-audit` 在单次未配对连接上只读枚举与有限读取（默认最多 64 次，最大 128 次），不调用配对、不写入、不订阅；已有系统绑定可能影响结果；读取成功仅证明该连接可读，不代表可写或业务可控制。
 - **SDP 负载的首段解析边界**：`br-sdp` 固定查询单个 UUID16（默认 `0x110B` Audio Sink），最多请求 16 条记录；遇到 SDP continuation 会以 `needs_continuation` 停止，这是当前实现边界而非目标故障。
-- **HCI 抓包的视角**：`capture.btsnoop` 由 `btmon` 记录，属于**本机主机—控制器 HCI 视角**，不是独立空口抓包；无法看到未经过本机控制器的空口流量，也不能证明射频层面的到达情况。`btmon` 需要 root / `CAP_NET_ADMIN`，CPU 或容器权限不足会导致抓包失败并使运行标记为 `failed`。
+- **HCI 抓包的视角**：`capture.btsnoop` 由 `btmon -i <adapter> -w` 记录并限定到所选适配器，属于**本机主机—控制器 HCI 视角**，不是独立空口抓包；无法看到未经过本机控制器的空口流量，也不能证明射频层面的到达情况。`btmon` 需要 root / `CAP_NET_ADMIN`；若启动阶段不可用（缺少 `btmon`、权限不足或立即退出），任务自动降级为无抓包模式并在判读中记录原因；若 `btmon` 启动后停止时未产出有效文件，该次运行仍会标记为 `failed`。
+- **串口 OTA 嗅探器不是 `hciN`**：`sniffers` 中列出的 nRF Sniffer、Ubertooth One、TI Sniffle 仅用于独立空口旁路抓包，不能作为本工具的测试适配器；其抓包数据不自动进入证据目录，需自行通过 Wireshark/`tshark` 保存与归档。
 - **BTSnoop 解析为启发式摘要**：解析器对 HCI 命令/事件按固定偏移提取操作码与 ATT/SMP CID，可能受分片、加密或非标准抓包影响；解析警告（`warnings`）需结合原始抓包判读。
 - **证据校验只证明完整性**：`POST /runs/{id}/verify` 仅核对 `manifest.json` 中文件的 SHA-256 与大小、是否缺失/多余；`manifest.json` 自身不包含自哈希。校验通过不代表测试结论正确、空口到达或目标状态被证明。
-- **适配器与硬件边界**：`nRF52840 Dongle` 只有运行 Zephyr `hci_usb` 固件时才以 `2fe3:000b` 作为宿主机 `hciN` 适配器出现并承载内置 BLE Fixture；`nRF52 Connectivity` 串口固件不可作为 `hciN`。BLE 5 特性与 BR/EDR 行为取决于芯片、固件与内核；容器需要宿主 `bluetoothd` 与 D-Bus，不替代宿主机驱动配置。
+- **适配器与硬件边界**：`nRF52840 Dongle` 只有运行 Zephyr `hci_usb` 固件时才以 `2fe3:000b` 作为宿主机 `hciN` 适配器出现并承载内置 BLE Fixture；第三方无外部 32.768 kHz 晶振的板子需以 `CONFIG_CLOCK_CONTROL_NRF_K32SRC_RC=y` 构建，否则可能出现“能枚举为 `hciN`、Fixture 显示 ready，但空口无任何广播/扫描流量”的现象。`nRF52 Connectivity` 串口固件不可作为 `hciN`。BLE 5 特性与 BR/EDR 行为取决于芯片、固件与内核；容器需要宿主 `bluetoothd` 与 D-Bus，不替代宿主机驱动配置。
 - **内存态任务**：任务快照与日志不持久化，容器重启后清空；证据运行目录持久化在 `/data/evidence`。
+
+## 常见问题（FAQ）
+
+**Q1：为什么宿主机自带的板载蓝牙没有出现在适配器列表里？**
+默认 `BT_EXTERNAL_ONLY=true` 会按 sysfs 位置自动忽略主机内置/板载控制器（USB `removable=fixed` 或非 USB 总线），并透过 `ignored_internal` 字段与系统页提示透明展示。插入外置可插拔 USB 蓝牙 Dongle 后刷新即可；如需临时使用板载蓝牙，在 `.env` 设置 `BT_EXTERNAL_ONLY=false` 后重建容器。
+
+**Q2：第三方 nRF52840（例如红色板子）已经枚举为 `hciN`，Fixture 也显示 `fixture_ready`，但另一只适配器扫描不到它或 `btmon` 看不到任何 TX/RX 广播报文？**
+这是典型的 32.768 kHz 低频时钟（LFCLK）失配：第三方板子通常没有外部 32.768 kHz 晶振，而默认 Zephyr 配置可能按外部晶振工作，导致 BLE 射频定时不成立——蓝牙控制器自身看起来正常，但空口没有可用载波。重新编译刷写 Zephyr `hci_usb` 并在 `prj.conf`/overlay 中加入 `CONFIG_CLOCK_CONTROL_NRF_K32SRC_RC=y`（必要时搭配 `CONFIG_CLOCK_CONTROL_NRF_K32SRC_ACCURACY=2`）即可修复；官方带晶振的 PCA10059 板无需此项。完整构建/DFU 步骤见 [docs/HARDWARE.md](docs/HARDWARE.md)，排障步骤见 [docs/DEPLOY.md](docs/DEPLOY.md)。
+
+**Q3：对 Android/MIUI 目标执行 `l2ping` 丢包 100%，但 ACL 连接是成功的，为什么？**
+部分 Android/MIUI 蓝牙协议栈忽略 L2CAP Echo 请求（不回复），因此 `l2ping` 100% 丢包并不等于链路不通。请改用 `br-sdp`（SDP ServiceSearch）或 `br-channel`（L2CAP 信道建立）验证目标可达性与经典蓝牙服务，并结合 `btmon` 抓包确认 ACL 层已建立。
+
+**Q4：`GET /api/v1/system` 显示 `capture_available=false`，任务还能跑吗？**
+可以。`BT_ENABLE_CAPTURE=true` 但 `btmon` 缺失、进程非 root 或权限不足（缺少 `CAP_NET_ADMIN`/`CAP_NET_RAW`）时，任务会自动降级为无抓包模式继续执行，判读中记录降级原因；只是不生成 `capture.btsnoop`。容器部署时确认 `privileged: true` 且 `BT_ENABLE_CAPTURE=true` 即可。
+
+**Q5：启动 Fixture 后提示 `400 adapter ... does not support BLE peripheral/advertising required for Fixture mode`？**
+所选适配器不支持 BLE 外设/可连接广播（例如纯 BR/EDR 卡或部分仅主模式控制器）。选择刷入 Zephyr `hci_usb` 的 nRF52840（`transport_mode=ble-only`、`supports_peripheral=true`）或支持广播的双模卡。
 
 ## 开发与测试
 
@@ -350,9 +386,9 @@ Bluetooth_Test_Tool/
 - [docs/README.md](docs/README.md) — 文档索引
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — 系统架构、包职责、helper 协议、租约模型、任务生命周期、证据与 btsnoop 解析
 - [docs/API.md](docs/API.md) — REST API 参考（端点、请求字段、默认值与范围、响应、状态码、示例）
-- [docs/DEPLOY.md](docs/DEPLOY.md) — 单容器部署、安装脚本、远程发布、升级回滚与故障排查
+- [docs/DEPLOY.md](docs/DEPLOY.md) — Docker & Linux 部署手册：卷与参数原因、镜像工具链、`.env`/镜像源、远程发布、升级回滚、备份恢复、验证清单与实战排障手册
 - [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) — 本地开发、构建、测试与编码约定
-- [docs/HARDWARE.md](docs/HARDWARE.md) — 适配器角色与独占、BLE Fixture 要求、USB 直通与安全
+- [docs/HARDWARE.md](docs/HARDWARE.md) — 硬件套装 L1–L3+、nRF52840 `hci_usb` 编译/刷机配方、串口 OTA 嗅探器、BLE Fixture 要求与 USB 直通
 - [docs/EVIDENCE.md](docs/EVIDENCE.md) — 运行目录、状态、指标、发现等级、校验语义与判读边界
 - [docs/SECURITY.md](docs/SECURITY.md) — 授权使用策略、有界测试配置与上限、API 安全、数据与披露
 - [SECURITY.md](SECURITY.md) — 安全策略摘要与漏洞报告入口

@@ -99,7 +99,7 @@ sudo bash scripts/run.sh --no-build # 直接运行 bin/bluetooth-test-tool
 | `BT_HELPER_PYTHON` | `python3` |
 | `BT_ENABLE_CAPTURE` | `true` |
 
-本地直接运行 helper 需要系统安装 `python3-dbus`、`python3-gi`（或同等的 D-Bus 绑定）与 `bleak==3.0.2`（`pip install -r deploy/helper/requirements.txt`）；`python3 deploy/helper/bt_helper.py adapters` 可用于快速验证 D-Bus/BlueZ 访问。容器内 helper 路径为 `/opt/bt-helper/bt_helper.py`，解释器为 `/opt/bt-helper/venv/bin/python`。
+本地直接运行 helper 需要系统安装 `python3-dbus`、`python3-gi`（或同等的 D-Bus 绑定）与 `bleak==3.0.2`（`pip install -r deploy/helper/requirements.txt`）；访问串口嗅探器还需要 `python3-serial`；`python3 deploy/helper/bt_helper.py adapters` 可用于快速验证 D-Bus/BlueZ 访问。容器内 helper 路径为 `/opt/bt-helper/bt_helper.py`，解释器为 `/opt/bt-helper/venv/bin/python`。后端配置默认 `BT_EXTERNAL_ONLY=true`（`scripts/run.sh` 不覆盖时同样生效），如需使用本机板载蓝牙可临时导出 `BT_EXTERNAL_ONLY=false`。
 
 ## 测试与检查
 
@@ -119,12 +119,21 @@ go test -race ./internal/bluetooth/
 go vet ./...
 ```
 
-CI（`.github/workflows/ci.yml`）在 `ubuntu-latest` 上执行：安装 Go 1.22 与 Node 20 → 安装 npm 依赖 → `npm run build` → 复制前端到 `internal/webui/dist` → `gofmt -l` 检查 → `go vet ./...` → `go test -race -count=1 ./...` → 构建 `bin/bluetooth-test-tool`。CI 不访问蓝牙硬件、不启动容器、不运行真实扫描或抓包。
+CI（`.github/workflows/ci.yml`）在 `ubuntu-latest` 上执行：安装 Go 1.22 与 Node 20 → 安装 npm 依赖 → `npm run build` → 复制前端到 `internal/webui/dist` → `gofmt -l` 检查 → `go vet ./...` → `go test -race -count=1 ./...` → 构建 `bin/bluetooth-test-tool`。CI 不访问蓝牙硬件、不启动容器、不运行真实扫描或抓包；容器镜像的运行时依赖（`bluez`、`tshark`、`python3-serial`、`pciutils`、`jq` 等）在本地/远端执行 `docker compose ... up -d --build` 时验证。
+
+### Docker 部署后的只读冒烟验证
+
+`scripts/smoke.sh` 不触发扫描、抓包或主动测试，依次检查：`GET /api/v1/health` 的 `status=="ok"`；`/api/v1/system`、`/api/v1/adapters`、`/api/v1/scan/latest`、`/api/v1/jobs`、`/api/v1/runs`、`/api/v1/fixture` 返回 `200` 且为合法 JSON；前端首页包含 `Bluetooth Test Tool` 或 `id="app"`。启用 `BT_API_TOKEN` 时脚本自动附加 `Authorization: Bearer` 头。
+
+```bash
+bash scripts/smoke.sh http://127.0.0.1:18081
+BT_API_TOKEN="<token>" bash scripts/smoke.sh http://127.0.0.1:18081
+```
 
 ### 无硬件的单元/API 测试模式
 
 - `internal/testutil.FakeRunner` 实现 `sysop.Runner`：可记录调用（`Calls` / `Called(name)`），通过 `Responses`（按命令名或 `"命令 参数..."` 完整键匹配）或自定义 `Handler` 返回 `sysop.Result`，通过 `Paths` 模拟 `LookPath`。API 测试通过注入 `FakeRunner` 模拟 Python helper（如返回适配器 JSON、GATT 结果）、`sdptool`、`btmon`、`l2ping` 输出，不需要真实 BlueZ 或设备。
-- 当前测试覆盖：扫描/测试请求归一化与范围校验、SDP XML 解析、btsnoop 解析（含 BlueZ monitor datalink 2001 与拒绝垃圾输入）、发现与安全评级、BR 指标与延迟统计、证据 manifest 生命周期与校验、租约冲突、最近扫描持久化、健康检查与令牌鉴权、扫描/识别 API、测试校验与租约 `409`、任务 API、BTSnoop 上传与运行 API、系统端点、任务管理器、sysop、webui 处理器。
+- 当前测试覆盖：扫描/测试请求归一化与范围校验、SDP XML 解析、btsnoop 解析（含 BlueZ monitor datalink 2001 与拒绝垃圾输入）、发现与安全评级、BR 指标与延迟统计、证据 manifest 生命周期与校验、租约冲突、最近扫描持久化、适配器传输能力分类与能力矩阵（含 `scan-both` 优先推荐双模 BT 5.x）、USB 串口嗅探器分类（`1915:522a`、`1d50:6002`、TI Sniffle 与普通适配器）、`sniffers` 非 `null`、健康检查与令牌鉴权、扫描/识别 API、测试校验与租约 `409`、任务 API、BTSnoop 上传与运行 API、系统端点、任务管理器、sysop、webui 处理器。
 - 测试中的文件系统用例使用 `t.TempDir()`，不触碰真实 `/data`；时间与随机 ID 不应作为断言依赖（使用结构/范围断言）。
 
 ### 辅助脚本语法检查

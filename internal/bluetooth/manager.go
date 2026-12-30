@@ -215,6 +215,7 @@ type helperAdaptersResponse struct {
 type AdapterList struct {
 	Adapters        []Adapter           `json:"adapters"`
 	IgnoredInternal []Adapter           `json:"ignored_internal,omitempty"`
+	Sniffers        []SnifferDevice     `json:"sniffers"`
 	ExternalOnly    bool                `json:"external_only"`
 	Recommended     string              `json:"recommended"`
 	Default         string              `json:"default"`
@@ -359,6 +360,7 @@ func (m *Manager) Adapters(ctx context.Context) (AdapterList, error) {
 	return AdapterList{
 		Adapters:        adapters,
 		IgnoredInternal: ignoredInternal,
+		Sniffers:        DiscoverSniffers(),
 		ExternalOnly:    m.cfg.ExternalOnly,
 		Recommended:     recommended,
 		Default:         def,
@@ -471,6 +473,129 @@ func readTrimmed(path string) string {
 		return ""
 	}
 	return strings.TrimSpace(string(b))
+}
+
+// classifySnifferUSB maps a USB VID/PID/product string to a known external
+// over-the-air capture device. Such devices are serial sniffers, not hciN
+// controllers, so they must never be recommended as Bluetooth adapters.
+func classifySnifferUSB(vid, pid, product, manufacturer string) (kind, name, noteZH, noteEN string, ok bool) {
+	vid = strings.ToLower(strings.TrimSpace(vid))
+	pid = strings.ToLower(strings.TrimSpace(pid))
+	prod := strings.ToLower(strings.TrimSpace(product))
+	switch {
+	case (vid == "1915" && pid == "522a") || strings.Contains(prod, "nrf sniffer"):
+		return "nrf-sniffer-ble",
+			"Nordic nRF Sniffer for Bluetooth LE",
+			"这是 OTA 空口抓包串口设备（不是 hciN 控制器），供 Wireshark/tshark 的 nrf_sniffer_ble extcap 使用。",
+			"This is an over-the-air capture serial device (not an hciN controller) used by the Wireshark/tshark nrf_sniffer_ble extcap.",
+			true
+	case vid == "1d50" && pid == "6002":
+		return "ubertooth",
+			"Great Scott Gadgets Ubertooth One",
+			"这是外置蓝牙空口嗅探器（不是 hciN 控制器），配合 Ubertooth 工具与 Wireshark 使用。",
+			"This is an external Bluetooth over-the-air sniffer (not an hciN controller).",
+			true
+	case strings.Contains(prod, "sniffle") ||
+		(vid == "0451" && (strings.Contains(prod, "cc1352") || strings.Contains(prod, "cc2652"))):
+		return "ti-sniffle",
+			"TI CC1352/CC2652 Sniffle",
+			"这是外置 BLE 空口嗅探器（不是 hciN 控制器），配合 Sniffle 固件与 Wireshark 使用。",
+			"This is an external BLE over-the-air sniffer (not an hciN controller).",
+			true
+	}
+	return "", "", "", "", false
+}
+
+// discoverSnifferPorts collects ttyACM/ttyUSB device names exposed by the USB
+// device's interfaces in sysfs, returned as sorted, deduplicated /dev paths.
+func discoverSnifferPorts(usbDir string) []string {
+	ports := []string{}
+	seen := map[string]bool{}
+	add := func(name string) {
+		if name == "" || seen[name] {
+			return
+		}
+		seen[name] = true
+		ports = append(ports, "/dev/"+name)
+	}
+	entries, err := os.ReadDir(usbDir)
+	if err != nil {
+		return ports
+	}
+	for _, entry := range entries {
+		if !strings.Contains(entry.Name(), ":") {
+			continue
+		}
+		ifaceDir := filepath.Join(usbDir, entry.Name())
+		if ttyEntries, err := os.ReadDir(filepath.Join(ifaceDir, "tty")); err == nil {
+			for _, tty := range ttyEntries {
+				add(tty.Name())
+			}
+		}
+		if ifaceEntries, err := os.ReadDir(ifaceDir); err == nil {
+			for _, sub := range ifaceEntries {
+				name := sub.Name()
+				if strings.HasPrefix(name, "ttyACM") || strings.HasPrefix(name, "ttyUSB") {
+					add(name)
+				}
+			}
+		}
+	}
+	sort.Strings(ports)
+	return ports
+}
+
+// DiscoverSniffers scans read-only sysfs for attached USB serial OTA sniffers
+// (nRF Sniffer, Ubertooth, TI Sniffle). It always returns a non-nil slice.
+func DiscoverSniffers() []SnifferDevice {
+	out := []SnifferDevice{}
+	entries, err := os.ReadDir("/sys/bus/usb/devices")
+	if err != nil {
+		return out
+	}
+	for _, entry := range entries {
+		if strings.Contains(entry.Name(), ":") {
+			continue
+		}
+		usbDir := filepath.Join("/sys/bus/usb/devices", entry.Name())
+		vid := readTrimmed(filepath.Join(usbDir, "idVendor"))
+		pid := readTrimmed(filepath.Join(usbDir, "idProduct"))
+		if vid == "" || pid == "" {
+			continue
+		}
+		product := readTrimmed(filepath.Join(usbDir, "product"))
+		manufacturer := readTrimmed(filepath.Join(usbDir, "manufacturer"))
+		kind, name, noteZH, noteEN, ok := classifySnifferUSB(vid, pid, product, manufacturer)
+		if !ok {
+			continue
+		}
+		out = append(out, SnifferDevice{
+			Kind:         kind,
+			Name:         name,
+			VID:          strings.ToLower(vid),
+			PID:          strings.ToLower(pid),
+			Product:      product,
+			Manufacturer: manufacturer,
+			Serial:       readTrimmed(filepath.Join(usbDir, "serial")),
+			Ports:        discoverSnifferPorts(usbDir),
+			NoteZH:       noteZH,
+			NoteEN:       noteEN,
+		})
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Name != out[j].Name {
+			return out[i].Name < out[j].Name
+		}
+		pi, pj := "", ""
+		if len(out[i].Ports) > 0 {
+			pi = out[i].Ports[0]
+		}
+		if len(out[j].Ports) > 0 {
+			pj = out[j].Ports[0]
+		}
+		return pi < pj
+	})
+	return out
 }
 
 func hciVersionName(v int) string {

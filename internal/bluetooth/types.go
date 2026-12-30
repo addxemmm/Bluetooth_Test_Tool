@@ -136,6 +136,21 @@ type Adapter struct {
 	Recommended         bool       `json:"recommended"`
 }
 
+// SnifferDevice describes an attached external over-the-air capture device
+// (such as a Nordic nRF Sniffer for Bluetooth LE on /dev/ttyACM*).
+type SnifferDevice struct {
+	Kind         string   `json:"kind"` // nrf-sniffer-ble | ti-sniffle | ubertooth
+	Name         string   `json:"name"`
+	VID          string   `json:"vid"`
+	PID          string   `json:"pid"`
+	Product      string   `json:"product,omitempty"`
+	Manufacturer string   `json:"manufacturer,omitempty"`
+	Serial       string   `json:"serial,omitempty"`
+	Ports        []string `json:"ports"`
+	NoteZH       string   `json:"note_zh"`
+	NoteEN       string   `json:"note_en"`
+}
+
 // FeatureCapability describes whether one UI/API capability is usable with the
 // currently attached adapters and installed host tools.
 type FeatureCapability struct {

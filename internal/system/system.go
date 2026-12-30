@@ -45,6 +45,7 @@ type Snapshot struct {
 	Tools              []ToolInfo                    `json:"tools"`
 	Adapters           []bluetooth.Adapter           `json:"adapters"`
 	IgnoredInternal    []bluetooth.Adapter           `json:"ignored_internal,omitempty"`
+	Sniffers           []bluetooth.SnifferDevice     `json:"sniffers"`
 	ExternalOnly       bool                          `json:"external_only"`
 	AdapterError       string                        `json:"adapter_error,omitempty"`
 	RecommendedAdapter string                        `json:"recommended_adapter"`
@@ -134,6 +135,10 @@ func (s *Service) Info(ctx context.Context) Snapshot {
 	if list, err := s.bt.Adapters(ctx); err == nil {
 		snap.Adapters = list.Adapters
 		snap.IgnoredInternal = list.IgnoredInternal
+		snap.Sniffers = list.Sniffers
+		if snap.Sniffers == nil {
+			snap.Sniffers = bluetooth.DiscoverSniffers()
+		}
 		snap.ExternalOnly = list.ExternalOnly
 		snap.RecommendedAdapter = list.Recommended
 		snap.Capabilities = bluetooth.EvaluateCapabilities(
@@ -154,6 +159,7 @@ func (s *Service) Info(ctx context.Context) Snapshot {
 	} else {
 		snap.AdapterError = err.Error()
 		snap.Adapters = []bluetooth.Adapter{}
+		snap.Sniffers = bluetooth.DiscoverSniffers()
 		snap.Capabilities = bluetooth.EvaluateCapabilities(
 			nil,
 			s.cfg.DefaultAdapter,
@@ -164,6 +170,9 @@ func (s *Service) Info(ctx context.Context) Snapshot {
 			toolAvail,
 		)
 		snap.Capabilities.ExternalOnly = s.cfg.ExternalOnly
+	}
+	if snap.Sniffers == nil {
+		snap.Sniffers = []bluetooth.SnifferDevice{}
 	}
 	return snap
 }

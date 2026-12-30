@@ -366,6 +366,17 @@ func (m *Manager) Inspect(ctx context.Context, req InspectRequest) (InspectResul
 		}
 		res.SDP = &SDPInfo{Services: services}
 		findings = append(findings, sdpFindings(services)...)
+		if res.Name == "" {
+			// Best-effort remote name lookup; hcitool is optional and must never
+			// fail the inspection (missing binary, timeout or unconnectable target).
+			if nameRes, nameErr := m.runner.Run(ctx, 3*time.Second, nil, "hcitool", "-i", req.Adapter, "name", req.Address); nameErr == nil && nameRes.ExitCode == 0 {
+				name := strings.TrimSpace(nameRes.Stdout)
+				lower := strings.ToLower(name)
+				if name != "" && !strings.Contains(lower, "failed") && !strings.Contains(lower, "error") {
+					res.Name = name
+				}
+			}
+		}
 	case "le":
 		if !selected.SupportsLE {
 			return InspectResult{}, invalid("adapter", "adapter %s (%s) does not support BLE GATT inspect; choose a dual-mode or BLE adapter", selected.ID, selected.TransportMode)

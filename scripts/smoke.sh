@@ -51,6 +51,8 @@ check_json_endpoint "GET /api/v1/system" "/api/v1/system"
 check_json_endpoint "GET /api/v1/adapters" "/api/v1/adapters"
 check_json_endpoint "GET /api/v1/scan/latest" "/api/v1/scan/latest"
 check_json_endpoint "GET /api/v1/jobs" "/api/v1/jobs"
+check_json_endpoint "GET /api/v1/runs" "/api/v1/runs"
+check_json_endpoint "GET /api/v1/fixture" "/api/v1/fixture"
 
 echo "[*] frontend"
 INDEX="$TMP/index.html"

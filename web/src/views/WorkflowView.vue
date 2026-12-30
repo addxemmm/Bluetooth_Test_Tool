@@ -4,10 +4,11 @@ import { useRoute } from 'vue-router'
 import { api } from '../api.js'
 import { L } from '../i18n.js'
 import { toast, toastError } from '../toast.js'
-import { store, refreshLive, setTarget, clearTarget, copyText, defaultAdapterId } from '../store.js'
+import { store, refreshLive, setTarget, clearTarget, copyText, defaultAdapterId, featureCapability } from '../store.js'
 import {
   deviceTransports, deviceDisplayName,
   statusLabel, statusClass, securityLabel, securityClass,
+  testCategoryClass,
   fmtTime, fmtElapsed,
 } from '../format.js'
 import AppIcon from '../components/AppIcon.vue'
@@ -142,7 +143,22 @@ const preferredFixtureAdapter = computed(() => {
   return (free && free.id) || defaultAdapterId()
 })
 
-const scenarios = computed(() => (path.value === 'ble'
+function scenarioType(id) {
+  const cap = featureCapability(id)
+  if (!cap) return null
+  const isDos = Boolean(cap.is_dos)
+  return {
+    label: isDos
+      ? L('有界 DoS', 'Bounded DoS')
+      : cap.category === 'security-audit'
+        ? L('只读审计（非 DoS）', 'Read-only audit (Non-DoS)')
+        : L('连通性（非 DoS）', 'Connectivity (Non-DoS)'),
+    detail: L(cap.category_zh || '', cap.category_en || ''),
+    cls: testCategoryClass(cap.category, isDos),
+  }
+}
+
+const rawScenarios = computed(() => (path.value === 'ble'
   ? [
       { id: 'gatt-audit', icon: 'shield', code: 'LE-05', title: L('GATT 安全审计', 'GATT security audit'), desc: L('枚举服务与特征，限次只读审计', 'Enumerate services/characteristics and run bounded read-only audits') },
       { id: 'ble-read', icon: 'ble', code: 'LE-01', title: L('GATT 读取负载', 'GATT read load'), desc: L('对已确认特征重复读取并核对响应', 'Repeat reads on a confirmed characteristic') },
@@ -155,6 +171,8 @@ const scenarios = computed(() => (path.value === 'ble'
       { id: 'l2ping', icon: 'radio', code: 'BR-03', title: L('L2CAP Ping 回显', 'L2CAP ping echo'), desc: L('限次 Echo 请求统计 RTT 与丢包', 'Bounded Echo requests with RTT and loss') },
       { id: 'br-channel', icon: 'link', code: 'BR-02', title: L('L2CAP 信道生命周期', 'L2CAP channel lifecycle'), desc: L('重复建立、保持并关闭 PSM 1 信道', 'Repeated open, hold and close on PSM 1') },
     ]))
+
+const scenarios = computed(() => rawScenarios.value.map((s) => ({ ...s, type: scenarioType(s.id) })))
 
 function scenarioTo(item) {
   const q = { case: item.id }
@@ -780,6 +798,7 @@ onUnmounted(() => {
                 <strong>{{ s.title }}</strong>
                 <small>{{ s.desc }}</small>
               </span>
+              <span v-if="s.type" class="badge" :class="s.type.cls" :title="s.type.detail">{{ s.type.label }}</span>
               <span class="workflow-scenario-code mono">{{ s.code }}</span>
               <AppIcon class="quick-arrow" name="chevron-right" :size="15" />
             </router-link>

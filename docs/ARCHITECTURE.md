@@ -1,6 +1,6 @@
 # 系统架构
 
-Bluetooth Test Tool 是单进程、单容器交付的蓝牙安全测试平台：Go 后端提供 `/api/v1` 与内嵌前端，Python 辅助程序通过宿主 D-Bus/BlueZ 与 Bleak 执行蓝牙操作，`btmon` 与 `sdptool` / `l2ping` 作为系统工具由 Go 后端直接调用。
+Bluetooth Test Tool 是单进程、单容器交付的蓝牙安全测试平台：Go 后端提供 `/api/v1` 与内嵌前端，Python 辅助程序通过宿主 D-Bus/BlueZ 与 Bleak 执行蓝牙操作，`btmon`、`sdptool`、`l2ping`、`hcitool` 与 `tshark` 等作为系统工具由 Go 后端或容器内工具链直接调用。镜像内置完整蓝牙/抓包工具链（`bluez`、`btmon`、`tshark`、`tcpdump`、`python3-dbus`、`python3-gi`、`python3-serial`、`bleak 3.0.2`、`usbutils`、`pciutils`、`jq`、`rfkill`），Compose 透传 `/dev:/dev` 以支持热插拔串口嗅探器。
 
 ## 总体结构
 
@@ -13,7 +13,7 @@ flowchart TB
   subgraph Go["Go 进程 (bluetooth-test-tool)"]
     WebUI["internal/webui<br/>go:embed + ETag + SPA 回退 + CSP"]
     API["internal/api<br/>路由 / 鉴权 / 同源 / 校验 / 错误映射"]
-    BTM["internal/bluetooth.Manager<br/>租约 / 扫描 / 识别 / 负载 / 证据 / btsnoop"]
+    BTM["internal/bluetooth.Manager<br/>租约 / 扫描 / 识别 / 负载 / 证据 / btsnoop<br/>适配器分类 / capabilities / sniffers"]
     JOB["internal/job.Manager<br/>内存任务 / 日志 / 取消 / 超时"]
     SYS["internal/system.Service<br/>工具链与 helper 探测（20s 缓存）"]
     EXEC["internal/sysop<br/>无 shell 命令执行 / 进程组控制"]
@@ -22,9 +22,10 @@ flowchart TB
 
   subgraph Host["宿主机 / 容器运行环境"]
     Helper["Python helper<br/>bt_helper.py<br/>python3-dbus + Bleak 3.0.2"]
-    Tools["sdptool / l2ping / btmon"]
+    Tools["sdptool / l2ping / btmon -i / hcitool / tshark"]
     DBus["host bluetoothd<br/>/run/dbus"]
     HCI["hci0 / hci1 控制器"]
+    Sniffer["USB 串口 OTA 嗅探器<br/>/dev/ttyACM*（/dev:/dev 透传）"]
     Data["/data<br/>scans / evidence / captures"]
   end
 
@@ -39,28 +40,29 @@ flowchart TB
   EXEC --> Tools
   Helper --> DBus --> HCI
   Tools --> HCI
+  BTM --> Sniffer
   BTM --> Data
 ```
 
 - 端口与进程：一个 Go 进程同时服务静态前端与 `/api/v1`；无数据库、无消息队列、无后台守护进程。
 - 前端构建：Vite 输出到 `web/dist`，`make build` / Dockerfile 将其复制到 `internal/webui/dist`，由 `//go:embed all:dist` 打包进二进制。
-- 宿主机集成：容器使用 `network_mode: host`、`privileged: true`，挂载 `/dev/bus/usb`、`/run/dbus` 与 `bt-data:/data`。容器内不启动也不重启 `bluetoothd`，不修改 `rfkill` 状态。
+- 宿主机集成：容器使用 `network_mode: host`、`privileged: true`，挂载 `/dev:/dev`（热插拔 `/dev/ttyACM*`/`/dev/ttyUSB*` 串口嗅探器与设备节点）、`/dev/bus/usb`、`/run/dbus` 与 `bt-data:/data`。容器内不启动也不重启 `bluetoothd`，不修改 `rfkill` 状态。默认 `BT_EXTERNAL_ONLY=true`，仅使用外置可插拔 USB Dongle。
 
 ## 包职责
 
 | 包 | 职责 |
 | --- | --- |
-| `cmd/server` | 装配配置、Job 管理器、蓝牙管理器、系统服务、API 与 WebUI；监听 HTTP；SIGINT/SIGTERM 时先关闭 HTTP 服务器再 `jobs.Shutdown` |
+| `cmd/server` | 装配配置、Job 管理器、蓝牙管理器、系统服务、API 与 WebUI；监听 HTTP；SIGINT/SIGTERM 时先取消基础 context 并关闭 HTTP 服务器，再 `bt.Close()` 与 `jobs.Shutdown`；HTTP 关闭与任务排空各自使用独立的 `ShutdownGrace`（默认 15 秒）超时，Compose 的 `stop_grace_period: 25s` 提供外层余量 |
 | `internal/api` | 注册 `/api/v1` 路由；统一中间件（路径规范化、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`、`Cache-Control: no-store`、写请求同源校验、可选令牌鉴权、panic 恢复与访问日志）；JSON 解码（4 MiB 上限、拒绝尾随数据）；领域错误到 HTTP 状态码映射 |
-| `internal/bluetooth` | 配置与版本；适配器枚举与 USB sysfs 信息；`hciN` 适配器租约；扫描（helper + 最近一次扫描持久化）；SDP/GATT 识别与发现；8 类有界负载的启动、执行、事件归约、发现与判读；HCI 抓包启动/停止；证据目录、报告、manifest 与校验；BTSnoop 解析 |
+| `internal/bluetooth` | 配置与版本；适配器枚举、USB sysfs 位置判定（`external`/`internal`）与 `btmgmt info` 传输能力分类；`hciN` 适配器租约；硬件拓扑与逐用例能力矩阵（`EvaluateCapabilities`）；USB 串口 OTA 嗅探器只读扫描（`DiscoverSniffers`：`1915:522a` / `1d50:6002` / TI Sniffle）；扫描（helper + 最近一次扫描持久化）；SDP/GATT 识别与发现（BR/EDR 路径尽力用 `hcitool` 解析远端设备名）；8 类有界负载的启动、执行、事件归约、发现与判读；`btmon -i <adapter> -w` 抓包启动/停止与启动失败降级；证据目录、报告、manifest 与校验；BTSnoop 解析 |
 | `internal/job` | 内存任务管理器：最多保留 100 个已完成任务；每个任务带 context 超时/取消；日志最多 512 KiB，清理 ANSI 转义；快照安全序列化；`Shutdown` 拒绝新任务并等待运行中任务结束 |
 | `internal/sysop` | `Runner` 接口及 `ExecRunner`：以参数数组直接执行外部命令（不经 shell）、超时控制、Linux 进程组中断（SIGINT）与强制终止（SIGKILL）；`ManagedCommand` 创建独立进程组 |
 | `internal/config` | 读取 `BT_*` 环境变量并设置默认值；确定目录；`EnvPort` 从监听地址解析端口供健康检查使用 |
-| `internal/system` | 探测主机、内核、OS、UID、11 项工具（`bluetoothctl`、`btmgmt`、`btmon`、`sdptool`、`l2ping`、`python3` 为必需，其余为可选）、Python helper 与 Bleak 版本、适配器列表、抓包可用性；结果缓存 20 秒 |
+| `internal/system` | 探测主机、内核、OS、UID、11 项工具（`bluetoothctl`、`btmgmt`、`btmon`、`sdptool`、`l2ping`、`python3` 为必需，其余为可选）、Python helper 与 Bleak 版本、适配器列表与 `ignored_internal`、串口嗅探器 `sniffers`、`capabilities`、抓包可用性；结果缓存 20 秒 |
 | `internal/webui` | 提供内嵌前端静态文件（预计算 Content-Type 与 SHA-256 ETag，支持 `If-None-Match`/304）、SPA 回退与内容安全策略；将 `/api/` 转发给 API handler |
 | `internal/testutil` | 测试用 `FakeRunner`，按命令名/完整命令行返回预设输出并记录调用 |
-| `deploy/helper` | `bt_helper.py`：适配器/扫描/GATT 同步命令与 6 个流式负载子命令；`requirements.txt` 固定 `bleak==3.0.2` |
-| `web` | Vue 3 + Vue Router 4 + Vite 6 控制台；`api.js` 封装所有 API；`store.js` 管理共享状态与轮询；`i18n.js` 中英文；11 个视图 |
+| `deploy/helper` | `bt_helper.py`：适配器/扫描/GATT 同步命令、6 个流式负载子命令与常驻 `fixture` 子命令（均支持 `--parent-pid` 父进程存活检测）；`requirements.txt` 固定 `bleak==3.0.2`（`python3-dbus`、`python3-gi`、`python3-serial` 来自系统包） |
+| `web` | Vue 3 + Vue Router 4 + Vite 6 控制台；`api.js` 封装所有 API；`store.js` 管理共享状态、适配器/嗅探器与轮询；`i18n.js` 中英文；11 个视图（总览、测试流程、扫描与识别、BR/EDR、BLE、BLE Fixture、BTSnoop、证据与运行、任务中心、系统与工具链、硬件与适配器指南） |
 
 ## 前后端边界
 
@@ -86,13 +88,13 @@ Go 端 `runHelperSync` 行为：先检查 helper 脚本与解释器文件存在�
 
 ### 流式子命令（逐行 JSON 事件）
 
-`br-sdp`、`br-channel`、`ble-read`、`ble-cycle`、`ble-write-command`、`ble-write` 以逐行 JSON 写入 stdout，每行至少包含 `event`，通常包含 `utc` 与 `monotonic_ns`。所有流式负载必需 `--stop-file <path>`（另有隐藏 `--parent-pid` 供测试使用）。
+`br-sdp`、`br-channel`、`ble-read`、`ble-cycle`、`ble-write-command`、`ble-write` 以逐行 JSON 写入 stdout，每行至少包含 `event`，通常包含 `utc` 与 `monotonic_ns`。所有流式负载必需 `--stop-file <path>`；Go 端同时传入隐藏参数 `--parent-pid <go-pid>`，helper 在循环/等待中检查 `os.getppid()` 是否仍等于该值，父进程异常退出时自动结束，避免孤儿进程残留。
 
 - Go 端 `runHelperWorkload` 同时读取 stdout/stderr：含 `event` 的 JSON 行追加到 `events.jsonl` 并以可读格式镜像到任务日志；非 JSON 行与 stderr 写入 `worker.log`（stderr 行带 `[stderr]` 前缀）并镜像到任务日志。
-- `fixture` 是常驻流式子命令，不使用 `--stop-file`：在指定适配器注册 BlueZ GATT Application（`LEAdvertisingManager1.RegisterAdvertisement` 与 `GattManager1.RegisterApplication`），输出 `fixture_start`、`fixture_gatt_registered`、`fixture_ready`、`fixture_write`、`fixture_error`、`fixture_stopped` 事件。Go `Manager` 读取事件更新 Fixture 状态/写入计数并保留最近 96 KiB 日志；SIGINT/SIGTERM 停止，进程退出时自动释放适配器租约。
+- `fixture` 是常驻流式子命令，不使用 `--stop-file`：在指定适配器注册 BlueZ GATT Application（`LEAdvertisingManager1.RegisterAdvertisement` 与 `GattManager1.RegisterApplication`），输出 `fixture_start`、`fixture_gatt_registered`、`fixture_ready`、`fixture_write`、`fixture_error`、`fixture_stopped` 事件。Go `Manager` 读取事件更新 Fixture 状态/写入计数并保留最近 96 KiB 日志；同样传入 `--parent-pid <go-pid>`，父进程退出时 helper 自动结束；SIGINT/SIGTERM 停止，进程退出时自动释放适配器租约。
 - 最后一个 `worker_end` 事件给出 `status`（`completed` / `needs_continuation` / `interrupted` / `error_stop`）与 `error`/`detail`。
 - 退出码约定：`0` → `completed`；`2` → `needs_continuation`；`130` → `interrupted`；其它非零 → `error_stop`。
-- 取消机制：当任务 context 被取消（用户取消或超时）时，Go 端写入 stop 文件并等待最多 3 秒让 helper 优雅退出；超时则终止进程组。helper 在每次循环/等待中轮询 stop 文件、父进程存活与信号（SIGINT/SIGTERM）。
+- 取消机制：当任务 context 被取消（用户取消或超时）时，Go 端写入 stop 文件并等待最多 3 秒让 helper 优雅退出；超时则终止进程组。helper 在每次循环/等待中轮询 stop 文件、父进程存活（`--parent-pid`）与信号（SIGINT/SIGTERM）。
 - 速率是提交/API 调度预算而非空口实测 PPS；helper 不追赶突发（slow 后不回补）。
 
 ## 适配器租约模型
@@ -103,8 +105,15 @@ Go 端 `runHelperSync` 行为：先检查 helper 脚本与解释器文件存在�
   - `scan` 与 `inspect`：请求开始时 `AcquireLease(adapter, "sync-<8hex>", kind, title)`，请求结束 `defer ReleaseLease`；整个同步请求期间独占适配器。
   - 测试任务：`beginJob` 先生成 `run_id` 并创建证据目录、写入 `plan.json`，再获取租约（`jobID` 暂用 `sync-<8hex>`），随后启动任务并 `UpdateLeaseJob` 关联真实 job ID；若租约获取失败会删除刚创建的证据目录。任务 goroutine 结束时 `defer ReleaseLease(adapter, "")` 释放。
 - 冲突：同一 `adapter` 已有租约时返回 `ConflictError`，API 映射为 `409`，消息形如 `adapter hci0 is busy with <title> (<holder-job-id>)`；测试启动失败时清理已创建的证据目录。
-- 可见性：`GET /adapters` 为每个适配器附带 `busy_by`（`LeaseInfo`，空闲为 `null`）；推荐适配器选择首个“已上电且空闲”的控制器，否则首个控制器；`BT_DEFAULT_ADAPTER` 指定时 `default` 使用该适配器（不存在则回退推荐值，再回退 `hci0`）。
+- 可见性：`GET /adapters` 为每个适配器附带 `busy_by`（`LeaseInfo`，空闲为 `null`）；推荐适配器优先级：`BT_DEFAULT_ADAPTER`（存在于列表时）→ 已上电且空闲的双模 BT 5.x（`version>=9`）→ 已上电且空闲的双模 → 已上电且空闲 → 列表首个适配器；`default` 与 `recommended` 一致（`BT_DEFAULT_ADAPTER` 不存在时回退推荐值；列表为空且 `BT_EXTERNAL_ONLY=false` 时为 `hci0`）。
 - 限制：租约为进程内、per-ID 字符串匹配，不跨进程/跨容器协调，也不替代宿主机 `bluetoothd` 自身状态管理。
+
+### 适配器分类、能力矩阵与串口嗅探器
+
+- **位置判定**：`Adapters()` 读取 `/sys/class/bluetooth/<id>` 的 USB 祖先节点与驱动名，得出 `usb{vid,pid,product,manufacturer,serial,removable}`、`driver` 与 `location`（`external` / `internal` / `unknown`）。USB 设备且 `removable=fixed` 或非 USB 总线（PCI/SDIO/UART/ACPI）判为 `internal`。`BT_EXTERNAL_ONLY=true` 时 `internal` 控制器不进入 `adapters`，而是放入 `ignored_internal`。
+- **传输能力**：解析 `btmgmt info` 的 supported/current settings（`supported_settings` / `current_settings`），据此填充 `supports_bredr`、`supports_le`、`supports_advertising`、`supports_peripheral`、`transport_mode`（`dual` / `ble-only` / `bredr-only` / `unknown`）与 `detected_role`（`dual-primary` / `bredr-workhorse` / `ble-fixture-host` / `ble-controller` / `bredr-controller` / `unknown`）；无 `btmgmt` 时用角色/Class/厂商启发式回退。扫描、识别、测试与 Fixture 在启动前校验对应能力，不匹配返回 `400`。
+- **能力矩阵**：`EvaluateCapabilities` 根据当前适配器、`BT_DEFAULT_ADAPTER`、抓包可用性与工具链可用性，输出 `topology`、`primary_br` / `primary_ble` / `fixture_host` 与 `features`（`scan-*`、`inspect-*`、`ble-fixture*`、`hci-capture` 及 8 个用例的 `available` / `status` / `is_dos` / `category` / `eligible_adapters` / `recommended_adapter`）。`GET /api/v1/adapters` 与 `GET /api/v1/system` 均返回该结构。
+- **串口嗅探器**：`DiscoverSniffers()` 只读扫描 `/sys/bus/usb/devices/*`（跳过接口目录），按 VID:PID 与 product 识别 `nrf-sniffer-ble`（`1915:522a`）、`ubertooth`（`1d50:6002`）与 `ti-sniffle`，收集 `<usbDir>/<iface>/tty/*` 或 `ttyUSB*` 下的 `/dev/ttyACM*` / `/dev/ttyUSB*` 端口（排序去重），返回非空切片（无设备时为 `[]`）。结果写入 `AdapterList.sniffers` 与 `Snapshot.sniffers`；嗅探器不进入 `adapters`、不参与租约。
 
 ## 任务生命周期
 
@@ -114,10 +123,10 @@ Go 端 `runHelperSync` 行为：先检查 helper 脚本与解释器文件存在�
 
 1. API 解码 JSON（4 MiB 上限）并调用 `bluetooth.Manager.Start*`。
 2. `Start*` 校验并归一化参数（默认值、范围、MAC/适配器/特征格式、必要的 `confirm` 标志）。
-3. 查询适配器列表并验证 `adapter` 存在；BR 负载还需本地蓝牙地址非空；BLE 负载要求适配器 `Powered=true`，否则返回 `400`。
+3. 查询适配器列表并验证 `adapter` 存在；BR/EDR 负载要求 `supports_bredr=true` 且本地蓝牙地址非空；BLE 负载要求 `supports_le=true` 且 `Powered=true`；不满足返回 `400`。未指定 `adapter` 时按 `BT_DEFAULT_ADAPTER` → 传输层推荐（`primary_br` / `primary_ble` / `fixture_host`）→ `recommended` → `hci0` 解析默认适配器。
 4. `beginJob`：生成 `run_id` 与证据目录，写 `plan.json`（含请求字段、`run_id`、`case`、`schema_version: 1`、`created_at`、`tool_version` 及额外计划字段如 `adapter_address`、`capture`、`limits`）；获取适配器租约（失败则删除证据目录并返回 `409`）；`jobs.StartE` 启动 goroutine（使用 `context.Background()` 与独立超时，不随 HTTP 请求取消）。
 5. API 立即返回 `202` 与 `{"job": Snapshot}`。
-6. goroutine 内：如启用抓包先启动 `btmon`；执行 helper 流式负载或 `l2ping`；停止抓包并解析 btsnoop；归并指标、发现与判读；封装证据（写 `result.json`、`report.md`、`manifest.json`）。
+6. goroutine 内：如启用抓包先启动 `btmon -i <adapter> -w <evidence-dir>/capture.btsnoop`（启动失败则降级为无抓包并在判读中记录）；执行 helper 流式负载或 `l2ping`；停止抓包并解析 btsnoop；归并指标、发现与判读；封装证据（写 `result.json`、`report.md`、`manifest.json`）。
 7. 任务结束时更新 `exit_code`、`result`、`error` 与最终状态；结果中内嵌工作负载状态（`run_id`、`status`、`metrics`、`findings`、`capture_summary`、`report_url`、`evidence_dir`、`files` 等）。
 
 任务快照 `Snapshot` 字段：
@@ -142,13 +151,13 @@ Go 端 `runHelperSync` 行为：先检查 helper 脚本与解释器文件存在�
 
 ## HCI 抓包流程
 
-当 `BT_ENABLE_CAPTURE=true`（且 `btmon` 在 PATH 中、进程具备所需权限）时，每个负载任务（`br-*`、`l2ping`、`ble-*`、`gatt-audit`）在开始执行前启动 `btmon -w <evidence-dir>/capture.btsnoop`：
+当 `BT_ENABLE_CAPTURE=true` 时，每个负载任务（`br-*`、`l2ping`、`ble-*`、`gatt-audit`）在开始执行前尝试启动 `btmon -i <adapter> -w <evidence-dir>/capture.btsnoop`（限定到任务所选适配器，避免多卡场景混入其它控制器的 HCI 流量）：
 
-1. 启动后等待 250 ms 宽限期并检查进程是否提前退出；若退出返回 `UpstreamError`（任务失败并封装证据）。
+1. 若 `btmon` 缺失、进程无权限或启动后 250 ms 宽限期内提前退出，`startHCICapture` 返回错误，任务**不失败**，而是降级为无抓包模式继续执行，并在任务日志与 `interpretation` 中记录降级原因（不产生 `capture.btsnoop`）。
 2. 负载结束后向 `btmon` 发送 SIGINT 让 btsnoop 缓冲区落盘，最多等待 3 秒；未退出则强制终止进程组。
-3. 校验抓包文件存在且不小于 16 字节（btsnoop 头）；不满足则视为抓包错误（部分场景会使运行状态变为 `failed`）。
+3. 校验抓包文件存在且不小于 16 字节（btsnoop 头）；不满足则视为抓包失败（运行标记为 `failed` 并在 `result.error` 记录）。
 4. 调用 `AnalyzeBTSnoopFile` 生成 `capture_summary` 附加到 `TestResult` 与报告中；解析失败仅追加判读警告（`HCI 抓包分析未完成: ...`），不单独使工作负载失败。
-5. `gatt-audit` 等同步 helper 执行期间同样在外部包一层 `btmon` 抓包。
+5. `gatt-audit` 等同步 helper 执行期间同样在外部包一层 `btmon -i <adapter> -w` 抓包，并遵循相同的启动失败降级规则。
 
 ## 证据与 manifest 流水线
 

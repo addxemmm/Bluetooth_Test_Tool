@@ -30,6 +30,7 @@ export const store = reactive({
   connState: 'connecting',
   version: '',
   adapters: [],
+  sniffers: [],
   recommendedAdapter: '',
   externalOnly: true,
   ignoredInternal: [],
@@ -79,6 +80,7 @@ export async function refreshHealth() {
 function applyAdapters(res) {
   if (!res || typeof res !== 'object') return
   store.adapters = Array.isArray(res.adapters) ? res.adapters : []
+  store.sniffers = Array.isArray(res.sniffers) ? res.sniffers : []
   store.recommendedAdapter = res.recommended || res.default || ''
   if (typeof res.external_only === 'boolean') store.externalOnly = res.external_only
   store.ignoredInternal = Array.isArray(res.ignored_internal) ? res.ignored_internal : []

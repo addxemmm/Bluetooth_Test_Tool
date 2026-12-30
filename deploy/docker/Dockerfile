@@ -76,12 +76,14 @@ RUN go build -trimpath -ldflags "-s -w" -o /out/bluetooth-test-tool ./cmd/server
 FROM ${BT_UBUNTU_IMAGE}
 ARG BT_PIP_INDEX_URL
 ENV DEBIAN_FRONTEND=noninteractive
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN echo "wireshark-common wireshark-common/install-setuid boolean false" | debconf-set-selections \
+ && apt-get update && apt-get install -y --no-install-recommends \
       bluez bluez-tools python3 python3-venv python3-dbus python3-gi \
       usbutils iproute2 procps psmisc rfkill ca-certificates curl tcpdump \
+      tshark python3-serial pciutils jq \
  && rm -rf /var/lib/apt/lists/*
 
-# Python helper venv: bleak 3.0.2 from PyPI plus system python3-dbus/python3-gi.
+# Python helper venv: bleak 3.0.2 from PyPI plus system python3-dbus/python3-gi/python3-serial.
 COPY deploy/helper/requirements.txt /tmp/bt-helper-requirements.txt
 RUN python3 -m venv --system-site-packages /opt/bt-helper/venv \
  && /opt/bt-helper/venv/bin/pip install --no-cache-dir --disable-pip-version-check \
@@ -103,6 +105,7 @@ ENV BT_LISTEN=0.0.0.0:18081 \
     BT_HELPER=/opt/bt-helper/bt_helper.py \
     BT_HELPER_PYTHON=/opt/bt-helper/venv/bin/python \
     BT_ENABLE_CAPTURE=true \
+    BT_EXTERNAL_ONLY=true \
     TZ=Asia/Shanghai
 
 EXPOSE 18081

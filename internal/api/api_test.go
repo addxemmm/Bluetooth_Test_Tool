@@ -159,6 +159,9 @@ func TestHealthAndTokenAuth(t *testing.T) {
 	if len(list.Adapters) != 1 || list.Adapters[0].ID != "hci0" || list.Adapters[0].VersionName != "5.3" {
 		t.Fatalf("unexpected adapters: %+v", list)
 	}
+	if list.Sniffers == nil {
+		t.Fatalf("expected sniffers to marshal as [] rather than null: %s", rec.Body.String())
+	}
 	if !list.Adapters[0].Recommended || list.Recommended != "hci0" || list.Default != "hci0" {
 		t.Fatalf("unexpected recommended/default: %+v", list)
 	}

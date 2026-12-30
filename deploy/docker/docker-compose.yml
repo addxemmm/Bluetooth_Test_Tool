@@ -10,7 +10,8 @@
 # operations against the real adapters. The container runs privileged and as
 # root because btmon needs CAP_NET_ADMIN/CAP_NET_RAW.
 # /run/dbus is mounted so the helper can talk to host bluetoothd over the
-# system D-Bus; /dev/bus/usb is mounted for USB Bluetooth adapters and tools.
+# system D-Bus; /dev is mounted so USB Bluetooth adapters, hot-plugged USB
+# serial OTA sniffers (/dev/ttyACM*, /dev/ttyUSB*) and tools are visible.
 #
 # The explicit project name keeps this stack isolated from other compose stacks
 # deployed from a sibling directory (for example WiFi Test Tool, whose compose
@@ -40,6 +41,7 @@ services:
     init: true
     restart: unless-stopped
     volumes:
+      - /dev:/dev
       - /dev/bus/usb:/dev/bus/usb
       - /run/dbus:/run/dbus
       - bt-data:/data
