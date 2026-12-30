@@ -10,7 +10,7 @@ ENV_FILE ?= .env
 COMPOSE_ENV := $(if $(wildcard $(ENV_FILE)),--env-file $(ENV_FILE),)
 SMOKE_URL ?= http://127.0.0.1:18081
 
-.PHONY: help web-deps web build test vet fmt fmt-check check run install docker up down logs smoke deploy clean distclean
+.PHONY: help web-deps web build test vet fmt fmt-check py-check sh-check check run install doctor docker up down logs smoke deploy clean distclean
 
 help:
 	@echo "Bluetooth Test Tool $(VERSION) — available targets:"
@@ -21,9 +21,12 @@ help:
 	@echo "  vet        Run go vet"
 	@echo "  fmt        Format Go sources with gofmt"
 	@echo "  fmt-check  Verify Go formatting"
-	@echo "  check      Run fmt-check, vet, test and frontend build"
+	@echo "  py-check   Verify Python helper and deploy script syntax"
+	@echo "  sh-check   Verify shell script syntax with bash -n"
+	@echo "  check      Run fmt-check, vet, test, py-check, sh-check and frontend build"
 	@echo "  run        Build and run locally with scripts/run.sh --no-build"
 	@echo "  install    One-command Docker install/start with scripts/install.sh"
+	@echo "  doctor     Run read-only Linux host pre-flight checks"
 	@echo "  docker     Build the Docker image ($(COMPOSE_FILE))"
 	@echo "  up         Build and start with Docker Compose"
 	@echo "  down       Stop Docker Compose (keeps bt-data volume)"
@@ -69,13 +72,22 @@ fmt-check:
 	fi
 	@echo "[ok] gofmt clean"
 
-check: fmt-check vet test web
+py-check:
+	python3 -m py_compile deploy/helper/bt_helper.py scripts/deploy_to_remote.py
+
+sh-check:
+	bash -n scripts/*.sh deploy/docker/entrypoint.sh
+
+check: fmt-check vet test py-check sh-check web
 
 run: build
 	bash scripts/run.sh --no-build
 
 install:
 	bash scripts/install.sh
+
+doctor:
+	bash scripts/doctor.sh
 
 docker:
 	$(COMPOSE) -f $(COMPOSE_FILE) $(COMPOSE_ENV) build

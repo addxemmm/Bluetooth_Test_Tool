@@ -74,7 +74,7 @@ chmod 600 .env          # 含 BT_API_TOKEN 时尤其重要；.env 已在 .gitign
 
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
-| `BT_LISTEN` | `0.0.0.0:18081` | 宿主机监听地址（`network_mode: host` 直接占用）；健康检查自动使用该端口，默认与 WiFi Test Tool 的 `18080` 区分 |
+| `BT_LISTEN` | `0.0.0.0:18081` | 宿主机监听地址（`network_mode: host` 直接占用）；健康检查自动使用该端口 |
 | `BT_API_TOKEN` | 空（不鉴权） | 可选 API 令牌；非空时除 `GET /api/v1/health` 外需携带 `Authorization: Bearer <token>` 或 `X-API-Key: <token>`，否则 `401` |
 | `BT_DATA_DIR` | `/data` | 数据根目录（对应 `bt-data` 卷） |
 | `BT_EVIDENCE_DIR` | `/data/evidence` | 证据运行目录 |
@@ -421,4 +421,4 @@ $COMPOSE down -v
 | 启动 Fixture 返回 `400 ... does not support BLE peripheral/advertising` | 所选适配器不支持 BLE 外设/广播；改用 Zephyr `hci_usb` 的 nRF52840（`detected_role=ble-fixture-host`）或支持广播的双模卡 |
 | `helper.available=false` / `No module named 'bleak'` | 检查 `docker exec bluetooth-test-tool /opt/bt-helper/venv/bin/python -c "import dbus, bleak; print(bleak.__version__)"`；构建时 pip 失败请配置 `BT_PIP_INDEX_URL` 后重建 |
 | 上传 BTSnoop 返回 `413` | 文件超过 64 MiB 限制；拆分抓包或离线分析 |
-| 端口冲突 / 容器启动后立即退出 | `ss -ltnp \| grep 18081`；修改 `.env` 的 `BT_LISTEN` 或 `--port`，`restart` 后重跑冒烟；与 WiFi Test Tool 的 `18080` 默认不冲突 |
+| 端口冲突 / 容器启动后立即退出 | `ss -ltnp \| grep 18081`；修改 `.env` 的 `BT_LISTEN` 或 `--port`，`restart` 后重跑冒烟 |

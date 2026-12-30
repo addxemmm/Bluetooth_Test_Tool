@@ -58,5 +58,11 @@ jobs:
       - name: Test
         run: go test -race -count=1 ./...
 
+      - name: Check Python helper & scripts syntax
+        run: python3 -m py_compile deploy/helper/bt_helper.py scripts/deploy_to_remote.py
+
+      - name: Check shell scripts syntax
+        run: bash -n scripts/*.sh deploy/docker/entrypoint.sh
+
       - name: Build server
         run: go build -trimpath -ldflags "-s -w" -o bin/bluetooth-test-tool ./cmd/server

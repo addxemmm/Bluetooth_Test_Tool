@@ -1,0 +1,40 @@
+name: Feature Request
+description: Suggest a new capability, UI improvement, or hardware integration.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Use Case
+      description: What problem are you trying to solve or what workflow would this improve?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe the desired behavior, UI/API shape, or hardware support.
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: layers
+    attributes:
+      label: Affected Area
+      options:
+        - label: Go Backend / REST API
+        - label: Python Helper (`bt_helper.py`)
+        - label: Vue 3 Web Console
+        - label: Hardware / OTA Sniffer Support
+        - label: Docker / Scripts / CI
+        - label: Documentation
+
+  - type: checkboxes
+    id: scope
+    attributes:
+      label: Bounded & Authorized Testing Scope
+      options:
+        - label: I confirm this proposal fits within bounded, authorized protocol testing/analysis (no unauthorized exploitation, RF jamming, or malformed-frame fuzzing).
+          required: true

@@ -14,8 +14,7 @@
 # serial OTA sniffers (/dev/ttyACM*, /dev/ttyUSB*) and tools are visible.
 #
 # The explicit project name keeps this stack isolated from other compose stacks
-# deployed from a sibling directory (for example WiFi Test Tool, whose compose
-# file also lives under deploy/docker/).
+# deployed under a similar deploy/docker/ layout on the same Docker host.
 name: bluetooth-test-tool
 
 services:

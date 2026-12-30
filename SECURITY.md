@@ -11,4 +11,4 @@
 
 ## 报告安全问题
 
-请勿公开提交安全漏洞 Issue。优先使用仓库的 GitHub Security Advisories 私有报告，或联系维护者占位联系人：`<security-contact-placeholder>`。请附受影响版本、复现步骤、影响评估与修复建议，并在协调披露前保持保密。
+请勿公开提交安全漏洞 Issue。请通过 GitHub Security Advisories 私有报告：[提交安全漏洞报告](https://github.com/addxemmm/Bluetooth_Test_Tool/security/advisories/new)。请附受影响版本、复现步骤、影响评估与修复建议，并在协调披露前保持保密。

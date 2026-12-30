@@ -1,0 +1,65 @@
+name: Bug Report
+description: Report a reproducible bug in Bluetooth Test Tool.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue! Please remove any **API tokens, SSH credentials, private LAN IPs, real device MAC addresses, or unredacted `.pcap`/`.btsnoop` captures** before submitting.
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: Briefly describe what went wrong.
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Start the container with ...
+        2. Open page / call API ...
+        3. Observe error ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs Actual Behavior
+      description: What did you expect to happen, and what happened instead?
+    validations:
+      required: true
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      placeholder: |
+        - OS / Kernel: e.g. Ubuntu 24.04 / 6.x
+        - Deployment: Docker Compose / local Linux binary
+        - App Version / Commit: e.g. v0.1.0
+        - BlueZ / tshark version (if relevant):
+    validations:
+      required: true
+
+  - type: textarea
+    id: hardware
+    attributes:
+      label: Attached Bluetooth Hardware & Firmware
+      description: Optional. Describe dongle models/VID:PID and firmware (do not paste real MAC addresses).
+      placeholder: |
+        - Dual-mode USB dongle: e.g. Realtek RTL8761B (0bda:8771)
+        - Secondary / Fixture controller: e.g. nRF52840 Zephyr hci_usb (2fe3:000b)
+        - OTA Sniffer: e.g. nRF Sniffer (1915:522a)
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Sanitized Logs or API Output
+      description: Paste relevant container logs or sanitized `/api/v1/system` output.
+      render: text

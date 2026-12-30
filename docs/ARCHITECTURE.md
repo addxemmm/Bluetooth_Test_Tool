@@ -53,16 +53,16 @@ flowchart TB
 | 包 | 职责 |
 | --- | --- |
 | `cmd/server` | 装配配置、Job 管理器、蓝牙管理器、系统服务、API 与 WebUI；监听 HTTP；SIGINT/SIGTERM 时先取消基础 context 并关闭 HTTP 服务器，再 `bt.Close()` 与 `jobs.Shutdown`；HTTP 关闭与任务排空各自使用独立的 `ShutdownGrace`（默认 15 秒）超时，Compose 的 `stop_grace_period: 25s` 提供外层余量 |
-| `internal/api` | 注册 `/api/v1` 路由；统一中间件（路径规范化、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`、`Cache-Control: no-store`、写请求同源校验、可选令牌鉴权、panic 恢复与访问日志）；JSON 解码（4 MiB 上限、拒绝尾随数据）；领域错误到 HTTP 状态码映射 |
-| `internal/bluetooth` | 配置与版本；适配器枚举、USB sysfs 位置判定（`external`/`internal`）与 `btmgmt info` 传输能力分类；`hciN` 适配器租约；硬件拓扑与逐用例能力矩阵（`EvaluateCapabilities`）；USB 串口 OTA 嗅探器只读扫描（`DiscoverSniffers`：`1915:522a` / `1d50:6002` / TI Sniffle）；扫描（helper + 最近一次扫描持久化）；SDP/GATT 识别与发现（BR/EDR 路径尽力用 `hcitool` 解析远端设备名）；8 类有界负载的启动、执行、事件归约、发现与判读；`btmon -i <adapter> -w` 抓包启动/停止与启动失败降级；证据目录、报告、manifest 与校验；BTSnoop 解析 |
+| `internal/api` | 注册 `/api/v1` 路由（含 Fixture、OTA Sniffer 与运行时适配器策略）；统一中间件（路径规范化、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`、`Cache-Control: no-store`、写请求同源校验、可选令牌鉴权、panic 恢复与访问日志）；JSON 解码（4 MiB 上限、拒绝尾随数据）；领域错误到 HTTP 状态码映射 |
+| `internal/bluetooth` | 配置与版本；适配器枚举、USB sysfs 位置判定（`external`/`internal`）、运行时策略持久化（`adapter_policy.json`）与 `btmgmt info` 传输能力分类；`hciN` 适配器租约；硬件拓扑、智能推荐与逐用例能力矩阵（`EvaluateCapabilities`）；USB 串口 OTA 嗅探器与待刷设备只读扫描（`DiscoverSniffers` / `DiscoverOtherBluetoothUSB`）；nRF52840 空口 Sniffer 管理、600 帧实时清洗缓冲（`sniffer.go`）、`tshark` 深度分析（`ota_analyze.go`）与纯 Go 流式 DLT 272 `.pcap` 解析器（`ota_pcap.go`）；扫描、SDP/GATT 识别与发现；8 类有界负载、Fixture 托管、`btmon -i <adapter> -w` 抓包与降级；证据目录、报告、manifest 与校验；BTSnoop 解析 |
 | `internal/job` | 内存任务管理器：最多保留 100 个已完成任务；每个任务带 context 超时/取消；日志最多 512 KiB，清理 ANSI 转义；快照安全序列化；`Shutdown` 拒绝新任务并等待运行中任务结束 |
 | `internal/sysop` | `Runner` 接口及 `ExecRunner`：以参数数组直接执行外部命令（不经 shell）、超时控制、Linux 进程组中断（SIGINT）与强制终止（SIGKILL）；`ManagedCommand` 创建独立进程组 |
 | `internal/config` | 读取 `BT_*` 环境变量并设置默认值；确定目录；`EnvPort` 从监听地址解析端口供健康检查使用 |
 | `internal/system` | 探测主机、内核、OS、UID、11 项工具（`bluetoothctl`、`btmgmt`、`btmon`、`sdptool`、`l2ping`、`python3` 为必需，其余为可选）、Python helper 与 Bleak 版本、适配器列表与 `ignored_internal`、串口嗅探器 `sniffers`、`capabilities`、抓包可用性；结果缓存 20 秒 |
 | `internal/webui` | 提供内嵌前端静态文件（预计算 Content-Type 与 SHA-256 ETag，支持 `If-None-Match`/304）、SPA 回退与内容安全策略；将 `/api/` 转发给 API handler |
 | `internal/testutil` | 测试用 `FakeRunner`，按命令名/完整命令行返回预设输出并记录调用 |
-| `deploy/helper` | `bt_helper.py`：适配器/扫描/GATT 同步命令、6 个流式负载子命令与常驻 `fixture` 子命令（均支持 `--parent-pid` 父进程存活检测）；`requirements.txt` 固定 `bleak==3.0.2`（`python3-dbus`、`python3-gi`、`python3-serial` 来自系统包） |
-| `web` | Vue 3 + Vue Router 4 + Vite 6 控制台；`api.js` 封装所有 API；`store.js` 管理共享状态、适配器/嗅探器与轮询；`i18n.js` 中英文；11 个视图（总览、测试流程、扫描与识别、BR/EDR、BLE、BLE Fixture、BTSnoop、证据与运行、任务中心、系统与工具链、硬件与适配器指南） |
+| `deploy/helper` | `bt_helper.py`：适配器/扫描/GATT 同步命令、6 个流式负载子命令、常驻 `fixture` 子命令与 nRF52840 `sniffer` 采集清洗子命令（均支持 `--parent-pid`）；`requirements.txt` 固定 `bleak==3.0.2`（`python3-dbus`、`python3-gi`、`python3-serial` 来自系统包） |
+| `web` | Vue 3 + Vue Router 4 + Vite 6 控制台；`api.js` 封装所有 API；`store.js` 管理共享状态、适配器/嗅探器/Fixture/Target 状态与轮询；`i18n.js` 中英文；11 个视图（总览、测试流程、扫描与识别、BR/EDR、BLE、BLE Fixture、抓包与空口嗅探、证据与运行、任务中心、系统与工具链、硬件与适配器指南） |
 
 ## 前后端边界
 

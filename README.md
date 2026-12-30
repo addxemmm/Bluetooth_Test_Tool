@@ -1,13 +1,17 @@
 # Bluetooth Test Tool
 
+> All-in-one Bluetooth & BLE security testing, nRF52840 OTA packet sniffing, and evidence archiving workbench.
+
 [![CI](https://github.com/addxemmm/Bluetooth_Test_Tool/actions/workflows/ci.yml/badge.svg)](https://github.com/addxemmm/Bluetooth_Test_Tool/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/Release-v0.1.0-0c8a67.svg)](https://github.com/addxemmm/Bluetooth_Test_Tool/releases/tag/v0.1.0)
+[![Release](https://img.shields.io/badge/Release-v0.1.0-0c8a67.svg)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Go](https://img.shields.io/badge/Go-1.22%2B-00ADD8.svg)](go.mod)
 [![Vue](https://img.shields.io/badge/Vue-3-42b883.svg)](web/package.json)
 [![Docker](https://img.shields.io/badge/Docker-single%20container-2496ED.svg)](deploy/docker/Dockerfile)
 
-一体化的蓝牙 / BLE 安全测试与证据归档平台：**Go 后端（纯标准库，零第三方依赖）+ Vue 3 响应式控制台 + 容器内 BlueZ / btmon 工具链 + Python 辅助程序（D-Bus + Bleak）**，以单个 Docker 容器交付。覆盖适配器与设备发现、SDP / GATT 识别、BR/EDR 有界协议负载、BLE 有界 GATT 读写与连接周期、GATT 安全审计、HCI 抓包分析（BTSnoop）以及可校验的证据包归档。
+[核心亮点](#核心亮点) · [目录结构](#目录结构) · [硬件选型](#硬件套装分级与选型含固件对照) · [快速开始](#快速开始) · [文档索引](#文档) · [贡献与许可](#贡献与许可)
+
+一体化的蓝牙 / BLE 安全测试与证据归档平台：**Go 后端（纯标准库，零第三方依赖）+ Vue 3 响应式控制台 + 容器内 BlueZ / btmon / tshark 工具链 + Python 辅助程序（D-Bus + Bleak + pyserial）**，以单个 Docker 容器交付。覆盖适配器与设备发现、SDP / GATT 识别、BR/EDR 有界协议负载、BLE 有界 GATT 读写与连接周期、GATT 安全审计、**nRF52840 独立空口 BLE 实时抓包与清洗**、历史 `.pcap` / `.btsnoop` 分析以及可校验的证据包归档。
 
 > [!WARNING]
 > **授权使用声明**：本项目具备主动蓝牙测试能力（SDP 服务搜索负载、L2CAP 信道循环、L2CAP Ping、GATT 读写与连接周期、GATT 审计、Fixture 写入）。**仅可在你拥有或已获得明确书面授权的蓝牙设备、目标与实验环境中使用。** 本项目不包含畸形帧 Fuzzing、任意链路层报文注入或射频干扰；所有负载均为有界正常协议操作。
@@ -16,13 +20,14 @@
 
 - **单容器零外部依赖服务**：Go 标准库后端 + `go:embed` 内嵌 Vue 3 控制台，无数据库/消息队列；数据与证据持久化到 `/data` 卷，任务与任务日志保存在内存。
 - **内置完整 Docker 工具链**：镜像内置 `bluez`、`btmon`、`sdptool`、`l2ping`、`hcitool`、`tshark`、`tcpdump`、`python3-dbus`、`python3-gi`、`python3-serial`、`bleak 3.0.2`、`usbutils`、`pciutils`、`jq` 与 `rfkill`；Compose 透传 `/dev:/dev`，热插拔 `/dev/ttyACM*` 串口嗅探器在容器内即插即用。
-- **主动硬件与嗅探器检测**：`BT_EXTERNAL_ONLY=true` 默认忽略宿主机板载/内置蓝牙，仅使用外置可插拔 USB Dongle；通过 `btmgmt info` 区分双模与纯 BLE 卡并自动推荐主测卡与 Fixture 承载卡；自动识别 USB 串口 OTA 嗅探器（Nordic nRF Sniffer `1915:522a`、Ubertooth One `1d50:6002`、TI Sniffle），在 `/api/v1/adapters`、`/api/v1/system` 的 `sniffers` 字段及控制台展示。
+- **主动硬件识别、内置卡开关与智能推荐**：`BT_EXTERNAL_ONLY=true` 默认忽略宿主机板载/内置蓝牙，仅使用外置可插拔 USB Dongle，并支持免重启通过 `/api/v1/adapters/policy` 一键启用/隐藏内置蓝牙或指定默认主卡；总览页提供**已连接硬件设备全景卡片**（识别固件/用途/可执行入口）与**智能推荐测试方案**；自动识别 USB 串口 OTA 嗅探器（Nordic nRF Sniffer `1915:522a`、Ubertooth One `1d50:6002`、TI Sniffle）及待刷固件设备。
+- **原生 nRF52840 空口 BLE 嗅探与实时清洗**：内置 `sniffer` 采集引擎（自动探测 `/dev/ttyACM*`，支持全信道广播扫描与指定 MAC 跟踪，输出 Wireshark 兼容 DLT 272 `.pcap`），配套 **250 ms 窗口实时解码/去重清洗监视器与活跃设备雷达**、**纯 Go 流式历史 `.pcap` 数据浏览器**以及 `tshark` 深度安全分析（明文 ATT / SMP 配对 / 射频质量）。
 - **11 个功能页面 / 8 类有界测试用例**：测试流程（图形化操作与验证）、扫描与识别、BR/EDR（`br-sdp`、`br-channel`、`l2ping`）、BLE（`ble-read`、`ble-cycle`、`ble-write-command`、`ble-write`、`gatt-audit`）、**BLE Fixture 模式**、BTSnoop 抓包分析、证据与运行记录、任务中心、系统与工具链、硬件与适配器指南。控制台与 API 对每个用例明确标注 **DoS 压测 / 非 DoS 只读或连通性探测** 分类。
 - **有界负载与硬上限**：所有负载受速率、持续时间、最大操作数、循环次数与任务超时多重约束；危险写操作需要显式确认（`confirm_fixture` / `confirm`）；不提供任意帧注入或恶意载荷模板。
 - **适配器独占租约**：进程内 per-`hciN` 租约保证同一适配器同一时间只运行一个扫描、识别或测试任务，冲突返回 `409` 并显示占用任务。
 - **证据包与完整性校验**：每次测试生成带 `plan.json`、`events.jsonl`、`worker.log`、`result.json`、`report.md`、`capture.btsnoop`、`manifest.json` 的运行目录；`verify` 复核 SHA-256 清单，`completed` 不夸大为目标 DoS 或业务影响结论。
 - **HCI 抓包与离线分析**：可自动用 `btmon -i <adapter> -w capture.btsnoop` 按所选适配器记录主机—控制器 HCI 视角抓包（`btmon` 不可用或权限不足时自动降级为无抓包模式继续执行）；并对上传或运行内抓包解析 HCI 命令/事件、LE Meta、ATT/SMP 操作与时间范围；兼容 BlueZ monitor（datalink 2001）与标准 HCI H4（datalink 1001）等格式。
-- **现代化响应式控制台**：桌面 / 平板 / 移动端自适应，中英双语、浅色 / 深色主题；任务日志实时轮询、证据文件查看与校验。
+- **现代化响应式控制台**：桌面 / 平板 / 移动端自适应，中英双语、浅色 / 深色主题；侧边栏与顶栏实时同步 Sniffer / Fixture 状态，支持 `Ctrl+K` 命令面板、内联目标快选 chips、跨页一键跟踪抓包、证据一键「重新执行」与删除二次确认。
 - **可选安全加固**：支持 `BT_API_TOKEN` 令牌鉴权（`Authorization: Bearer` 或 `X-API-Key`，`/api/v1/health` 豁免）、写请求同源校验（跨源返回 `403`）、路径白名单与上传大小限制。
 
 ## 功能特性
@@ -35,7 +40,7 @@
 | BR/EDR 经典蓝牙测试 | `br-sdp`：在 SDP PSM 1 上有界发送 ServiceSearch 并核对响应；`br-channel`：循环建立/保持/关闭到 SDP PSM 1 的 L2CAP 信道；`l2ping`：限次 L2CAP Echo 回显，统计 RTT 与丢包 | Python helper（原生 L2CAP/SDP socket）、`l2ping` |
 | BLE 低功耗蓝牙测试 | `ble-read`：对已确认特征有界重复读取；`ble-cycle`：串行 LE 连接/保持/断开循环；`ble-write-command`：固定测试 Fixture 的 8 字节 `BTDS+seq` 无响应写与同链路探针；`ble-write`：带显式确认的通用有界 GATT 写入；`gatt-audit`：不配对只读 GATT 服务枚举与限次读取审计 | Bleak 3.0.2（Python helper） |
 | BLE Fixture 模式 | 在选定适配器上一键启动/停止固定 BlueZ GATT Fixture（测试服务、写入/回读特征、探针特征、设备信息服务）与可连接广播；实时显示目标地址、写入计数与末次 `BTDS` 序号，供另一只适配器执行全部 BLE 正例 | BlueZ D-Bus（Python helper `fixture` 常驻子命令，`--parent-pid` 父进程存活检测）+ 适配器租约 |
-| 抓包分析（BTSnoop） | 上传 `.btsnoop` 或分析某次运行的 `capture.btsnoop`（任务内由 `btmon -i <adapter> -w` 产生，启动失败时优雅降级）；统计 HCI 命令/事件/ACL/SCO/ISO、Top 命令与事件、LE Meta、ATT 与 SMP 操作、时间范围与警告 | Go 原生解析器 + `btmon` |
+| 抓包与空口嗅探（OTA Sniffer + BTSnoop） | **空口 BLE Sniffer**：实时抓包、250 ms 实时清洗报文流与活跃设备雷达、历史 `.pcap` 纯 Go 分页浏览/过滤/导出、`tshark` 深度分析与外部 `.pcap/.pcapng` 上传；**BTSnoop**：上传或分析运行内 `capture.btsnoop` 的 HCI 命令/事件、LE Meta、ATT/SMP 统计 | Python `sniffer` 子命令 + Go 流式 `.pcap` 解析器 + `tshark` + Go BTSnoop 解析器 |
 | 证据与运行记录 | 列出历史运行与安全评级；查看 `result.json` / `plan.json` / 文件清单；Markdown 报告预览；文件下载（白名单）；SHA-256 清单校验；删除运行目录 | Go + 文件系统 |
 | 任务中心 | 查看运行中/已完成任务、轮询增量日志、取消任务；任务内存保留最近 100 个 | Go 内存任务管理器 |
 | 系统与工具链 | 版本、主机、内核、架构、UID、适配器列表与 `ignored_internal`、自动探测的串口 OTA 嗅探器 `sniffers`、硬件拓扑与逐用例能力矩阵 `capabilities`、抓包可用性、Python helper 与 Bleak 状态、11 项外部工具探测（缓存 20 秒）、存储路径 | 并发探测 + 缓存 + sysfs/USB 扫描 |
@@ -112,7 +117,7 @@ flowchart LR
 >
 > 详见 [docs/HARDWARE.md](docs/HARDWARE.md)（含 Zephyr `hci_usb` 编译/DFU 刷机配方、选型避坑与 USB 2.0 延长线防干扰建议）。
 
-- **网络模式**：容器共享宿主机网络命名空间（蓝牙适配器与 HCI socket 位于宿主机网络命名空间），默认监听 `0.0.0.0:18081`，与 WiFi Test Tool 默认端口 `18080` 区分。
+- **网络模式**：容器共享宿主机网络命名空间（蓝牙适配器与 HCI socket 位于宿主机网络命名空间），默认监听 `0.0.0.0:18081`（可通过 `BT_LISTEN` 修改）。
 - **运行边界**：容器不修改宿主机内核、驱动或 `bluetoothd` 状态；不执行 `rfkill unblock` 或重启 `bluetoothd`；适配器上电由后端在正常扫描时按需完成。
 
 ## 快速开始
@@ -248,7 +253,7 @@ curl -s -X POST http://127.0.0.1:18081/api/v1/analysis/btsnoop \
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `BT_LISTEN` | `0.0.0.0:18081` | Web 控制台与 API 监听地址（Docker `HEALTHCHECK` 端口动态解析自此；与 WiFi Test Tool 的 `18080` 区分） |
+| `BT_LISTEN` | `0.0.0.0:18081` | Web 控制台与 API 监听地址（Docker `HEALTHCHECK` 端口动态解析自此） |
 | `BT_API_TOKEN` | 空（不鉴权） | 可选 API 令牌；非空时除 `GET /api/v1/health` 外请求需携带 `Authorization: Bearer <token>` 或 `X-API-Key: <token>`，否则 `401` |
 | `BT_DATA_DIR` | `/data` | 数据根目录 |
 | `BT_EVIDENCE_DIR` | `<BT_DATA_DIR>/evidence` | 证据运行目录（默认 `/data/evidence`） |
@@ -358,26 +363,30 @@ API 与蓝牙逻辑的单元测试使用 `internal/testutil.FakeRunner` 模拟 `
 
 ```text
 Bluetooth_Test_Tool/
+├── .github/
+│   ├── ISSUE_TEMPLATE/         # Bug / Feature YAML 表单与 config.yml
+│   ├── PULL_REQUEST_TEMPLATE.md
+│   ├── dependabot.yml          # GitHub Actions 与 npm 依赖月度更新
+│   └── workflows/ci.yml        # CI：前端构建、gofmt、vet、race 测试、Python/Shell 语法、构建
 ├── cmd/server/                 # 服务入口、依赖装配与优雅退出
 ├── internal/
-│   ├── api/                    # /api/v1 路由、校验、同源保护、可选令牌鉴权、错误模型
-│   ├── bluetooth/              # 适配器与租约、扫描、SDP/GATT 识别、有界负载、证据、btsnoop 解析、btmon 抓包
+│   ├── api/                    # /api/v1 路由（含 Fixture / Sniffer / 策略）、校验、同源与令牌鉴权
+│   ├── bluetooth/              # 适配器分类与租约、扫描、识别、负载、Fixture、OTA Sniffer、.pcap/.btsnoop 解析、证据
 │   ├── config/                 # 环境变量配置
 │   ├── job/                    # 内存任务管理器（快照、日志、取消、超时）
-│   ├── sysop/                  # 外部命令执行与进程组控制
-│   ├── system/                 # 主机、适配器与 11 项工具链并发探测
+│   ├── sysop/                  # 外部命令执行与进程组控制（无 shell）
+│   ├── system/                 # 主机、适配器、嗅探器与 11 项工具链并发探测
 │   ├── testutil/               # 测试用 Fake Runner
 │   └── webui/                  # go:embed 前端资源、ETag/304、SPA 回退、CSP
-├── web/                        # Vue 3 + Vite 响应式前端（11 个视图、api.js、i18n）
+├── web/                        # Vue 3 + Vite 响应式前端（11 个视图、TargetQuickPick、CommandPalette、i18n）
 ├── deploy/
-│   ├── docker/                 # Dockerfile（多阶段）、Compose、entrypoint
-│   └── helper/                 # bt_helper.py（D-Bus/Bleak）与 requirements.txt
-├── scripts/                    # install.sh、build.sh、run.sh、smoke.sh、deploy_to_remote.py
+│   ├── docker/                 # Dockerfile（多阶段）、docker-compose.yml、entrypoint.sh
+│   └── helper/                 # bt_helper.py（D-Bus/Bleak/Sniffer）与 requirements.txt
+├── scripts/                    # install.sh、doctor.sh、smoke.sh、build.sh、run.sh、check.sh、deploy_to_remote.py、README.md
 ├── docs/                       # 架构、API、部署、开发、硬件、证据、安全文档
-├── .github/workflows/ci.yml    # CI：前端构建、gofmt、vet、race 测试、服务端构建
 ├── Makefile / VERSION / version.go
-├── .env.example / LICENSE
-├── CHANGELOG.md / SECURITY.md / CONTRIBUTING.md
+├── .env.example / .dockerignore / .gitattributes / .gitignore
+├── CHANGELOG.md / CODE_OF_CONDUCT.md / CONTRIBUTING.md / SECURITY.md / LICENSE
 └── README.md
 ```
 
@@ -391,6 +400,8 @@ Bluetooth_Test_Tool/
 - [docs/HARDWARE.md](docs/HARDWARE.md) — 硬件套装 L1–L3+、nRF52840 `hci_usb` 编译/刷机配方、串口 OTA 嗅探器、BLE Fixture 要求与 USB 直通
 - [docs/EVIDENCE.md](docs/EVIDENCE.md) — 运行目录、状态、指标、发现等级、校验语义与判读边界
 - [docs/SECURITY.md](docs/SECURITY.md) — 授权使用策略、有界测试配置与上限、API 安全、数据与披露
+- [scripts/README.md](scripts/README.md) — 部署、体检、构建、测试与冒烟脚本速查
+- [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) — 社区行为准则
 - [SECURITY.md](SECURITY.md) — 安全策略摘要与漏洞报告入口
 - [CONTRIBUTING.md](CONTRIBUTING.md) — 贡献指南与提交约定
 - [CHANGELOG.md](CHANGELOG.md) — 版本变更记录
@@ -403,4 +414,4 @@ Bluetooth_Test_Tool/
 
 ## 贡献与许可
 
-欢迎通过 Issue 与 Pull Request 参与改进，提交前请阅读 [CONTRIBUTING.md](CONTRIBUTING.md) 并运行 `make check`。请勿提交 `.env`、`data/`、证据目录、抓包文件或任何真实凭证、私有地址与设备 MAC。本项目基于 [MIT License](LICENSE) 开源。
+欢迎通过 Issue 与 Pull Request 参与改进，提交前请阅读 [CONTRIBUTING.md](CONTRIBUTING.md) 与 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) 并运行 `make check`。请勿提交 `.env`、`data/`、证据目录、抓包文件或任何真实凭证、私有地址与设备 MAC。本项目基于 [MIT License](LICENSE) 开源。

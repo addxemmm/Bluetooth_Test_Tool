@@ -77,7 +77,7 @@ Bluetooth Test Tool 用于**获得明确书面授权**的蓝牙设备安全测�
 
 - **仓库中不含凭证**：`.env`、`.env.*`（除 `.env.example`）、`data/`、`runs/`、`*.btsnoop`、`*.pcap*`、`*.log` 均在 `.gitignore` 中排除；文档与示例仅使用 `<host>`、`<user>`、`AA:BB:CC:DD:EE:FF` 等占位符。不要提交真实 SSH 密码、API 令牌、私有 IP、设备 MAC 或个人主机信息。
 - **部署脚本凭证**：`scripts/deploy_to_remote.py` 只从命令行参数或环境变量（`BT_REMOTE_PASSWORD`、`BT_REMOTE_KEY` 等）读取凭证，不写入仓库、不上传本地 `.env`；远端生成的 `.env` 权限设为 `600`。`scripts/install.sh` 写入令牌到权限 `600` 的 `.env`。
-- **证据数据可能敏感**：运行目录可能包含目标设备 MAC、名称、SDP/GATT 服务与特征 UUID、读取到的特征值（如 Device Name、厂商数据）、HID/可写特征列表、HCI 抓包（可能包含配对/加密协商与 ATT/SMP 元数据）。请将 `/data/evidence` 与备份视为敏感测试数据，按组织数据分级限制访问、保留期限与销毁。
+- **证据与抓包数据可能敏感**：运行目录与已保存的空口抓包（`ota-*.pcap`）可能包含目标设备 MAC、名称、厂商、SDP/GATT 服务与特征 UUID、读取到的特征值、HID/可写特征列表以及配对/加密协商与 ATT/SMP 元数据。OTA `.pcap` 上传限制为 64 MiB、抓包 ID 采用严格正则白名单防止路径穿越。请将 `/data/evidence`、`/data/captures` 与备份视为敏感测试数据，按组织数据分级限制访问、保留期限与销毁。
 - **无自动清理**：运行证据持久化在 `bt-data` 卷直到通过 `DELETE /api/v1/runs/{id}` 或手动删除；任务日志与快照保存在内存并在进程退出后清空。BTSnoop 上传的临时文件在请求结束删除，不会留存。
 - **日志**：服务端访问日志记录方法、路径、状态码与耗时；任务日志记录命令展示行、helper 事件摘要与 stderr（截断）；不主动记录 API 令牌。请仍将容器日志视为运维数据管理。
 - **备份**：备份 `bt-data` 卷时使用加密存储与访问控制；不再需要的证据应同步从备份中清除。
@@ -86,7 +86,6 @@ Bluetooth Test Tool 用于**获得明确书面授权**的蓝牙设备安全测�
 
 如果你发现本项目的安全问题（如命令注入、路径穿越、鉴权绕过、证据完整性缺陷、不安全的默认配置等），请**不要公开提交 Issue**，而是通过以下方式私下报告：
 
-- 优先使用仓库的 GitHub Security Advisories（私有漏洞报告）；
-- 或联系维护者：`<security-contact-placeholder>`（部署时替换为实际安全邮箱/联系人）。
+- 请通过仓库的 GitHub Security Advisories 提交私有漏洞报告：<https://github.com/addxemmm/Bluetooth_Test_Tool/security/advisories/new>。
 
 报告请包含：受影响版本/提交、复现步骤与最小化 PoC、影响评估与建议修复方向。请在获得修复或协调披露前保持信息保密。本项目按尽力而为原则响应，不提供正式 SLA。

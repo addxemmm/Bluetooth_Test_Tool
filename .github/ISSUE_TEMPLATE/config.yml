@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability Report (Private)
+    url: https://github.com/addxemmm/Bluetooth_Test_Tool/security/advisories/new
+    about: Please report security issues privately via GitHub Security Advisories instead of opening a public issue.
+  - name: Deployment & Hardware Troubleshooting
+    url: https://github.com/addxemmm/Bluetooth_Test_Tool/blob/main/docs/DEPLOY.md
+    about: Check Docker setup, USB passthrough, BlueZ, and nRF52840 troubleshooting guides before opening an issue.
