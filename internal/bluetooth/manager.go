@@ -26,9 +26,11 @@ type Manager struct {
 	jobs    *job.Manager
 	version string
 
-	mu       sync.Mutex
-	leases   map[string]*LeaseInfo
-	lastScan *ScanResult
+	mu               sync.Mutex
+	leases           map[string]*LeaseInfo
+	lastScan         *ScanResult
+	externalOnly     bool
+	preferredAdapter string
 
 	fixtureMu       sync.Mutex
 	fixture         *fixtureRun
@@ -46,9 +48,11 @@ func NewManager(cfg config.Config, runner sysop.Runner, jobs *job.Manager, versi
 	}
 	m := &Manager{
 		cfg: cfg, runner: runner, jobs: jobs, version: version,
-		leases: map[string]*LeaseInfo{},
+		leases:       map[string]*LeaseInfo{},
+		externalOnly: cfg.ExternalOnly,
 	}
 	m.loadLastScan()
+	m.loadAdapterPolicy()
 	return m
 }
 
@@ -213,13 +217,137 @@ type helperAdaptersResponse struct {
 
 // AdapterList is the response wrapper for GET /adapters.
 type AdapterList struct {
-	Adapters        []Adapter           `json:"adapters"`
-	IgnoredInternal []Adapter           `json:"ignored_internal,omitempty"`
-	Sniffers        []SnifferDevice     `json:"sniffers"`
-	ExternalOnly    bool                `json:"external_only"`
-	Recommended     string              `json:"recommended"`
-	Default         string              `json:"default"`
-	Capabilities    CapabilitiesSummary `json:"capabilities"`
+	Adapters         []Adapter           `json:"adapters"`
+	IgnoredInternal  []Adapter           `json:"ignored_internal,omitempty"`
+	Sniffers         []SnifferDevice     `json:"sniffers"`
+	OtherUSB         []OtherUSBDevice    `json:"other_usb"`
+	ExternalOnly     bool                `json:"external_only"`
+	PreferredAdapter string              `json:"preferred_adapter,omitempty"`
+	Recommended      string              `json:"recommended"`
+	Default          string              `json:"default"`
+	Capabilities     CapabilitiesSummary `json:"capabilities"`
+}
+
+func (m *Manager) adapterPolicyFile() string {
+	if m.cfg.DataDir == "" {
+		return ""
+	}
+	return filepath.Join(m.cfg.DataDir, "adapter_policy.json")
+}
+
+func (m *Manager) loadAdapterPolicy() {
+	path := m.adapterPolicyFile()
+	if path == "" {
+		return
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	var p AdapterPolicy
+	if err := json.Unmarshal(data, &p); err != nil {
+		return
+	}
+	m.mu.Lock()
+	m.externalOnly = p.ExternalOnly
+	if norm, err := NormalizeAdapter(p.PreferredAdapter); err == nil {
+		m.preferredAdapter = norm
+	} else {
+		m.preferredAdapter = ""
+	}
+	m.mu.Unlock()
+}
+
+func (m *Manager) saveAdapterPolicy(p AdapterPolicy) {
+	path := m.adapterPolicyFile()
+	if path == "" {
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return
+	}
+	data, err := json.MarshalIndent(p, "", "  ")
+	if err != nil {
+		return
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o644); err == nil {
+		_ = os.Rename(tmp, path)
+	}
+}
+
+func (m *Manager) effectivePolicy() (externalOnly bool, preferred string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.externalOnly, m.preferredAdapter
+}
+
+// AdapterPolicy returns the active runtime adapter policy.
+func (m *Manager) AdapterPolicy() AdapterPolicy {
+	extOnly, pref := m.effectivePolicy()
+	return AdapterPolicy{ExternalOnly: extOnly, PreferredAdapter: pref}
+}
+
+// SetAdapterPolicy updates the runtime external-only / preferred adapter policy,
+// persists it under DataDir, invalidates the cache, and returns the fresh list.
+func (m *Manager) SetAdapterPolicy(ctx context.Context, upd AdapterPolicyUpdate) (AdapterList, error) {
+	var newPref *string
+	if upd.PreferredAdapter != nil {
+		trimmed := strings.TrimSpace(*upd.PreferredAdapter)
+		if trimmed == "" {
+			empty := ""
+			newPref = &empty
+		} else {
+			norm, err := NormalizeAdapter(trimmed)
+			if err != nil {
+				return AdapterList{}, invalid("preferred_adapter", "%v", err)
+			}
+			newPref = &norm
+		}
+	}
+
+	m.mu.Lock()
+	extOnly := m.externalOnly
+	pref := m.preferredAdapter
+	if upd.ExternalOnly != nil {
+		extOnly = *upd.ExternalOnly
+	}
+	if newPref != nil {
+		pref = *newPref
+	}
+	m.externalOnly = extOnly
+	m.preferredAdapter = pref
+	m.mu.Unlock()
+
+	m.InvalidateAdaptersCache()
+	list, err := m.Adapters(ctx)
+	if err != nil {
+		m.saveAdapterPolicy(AdapterPolicy{ExternalOnly: extOnly, PreferredAdapter: pref})
+		return AdapterList{}, err
+	}
+
+	// If switching back to external-only hides the pinned internal adapter, clear it.
+	if extOnly && pref != "" {
+		stillVisible := false
+		for _, a := range list.Adapters {
+			if a.ID == pref {
+				stillVisible = true
+				break
+			}
+		}
+		if !stillVisible {
+			pref = ""
+			m.mu.Lock()
+			m.preferredAdapter = ""
+			m.mu.Unlock()
+			m.saveAdapterPolicy(AdapterPolicy{ExternalOnly: extOnly, PreferredAdapter: ""})
+			m.InvalidateAdaptersCache()
+			return m.Adapters(ctx)
+		}
+	}
+
+	m.saveAdapterPolicy(AdapterPolicy{ExternalOnly: extOnly, PreferredAdapter: pref})
+	return list, nil
 }
 
 const adaptersCacheTTL = 2 * time.Second
@@ -284,12 +412,14 @@ func (m *Manager) Adapters(ctx context.Context) (AdapterList, error) {
 		allAdapters[i] = base[i]
 		allAdapters[i].BusyBy = m.leaseFor(allAdapters[i].ID)
 	}
+	externalOnly, preferred := m.effectivePolicy()
 	var adapters []Adapter
 	var ignoredInternal []Adapter
-	if m.cfg.ExternalOnly {
+	if externalOnly {
 		adapters = make([]Adapter, 0, len(allAdapters))
 		for _, a := range allAdapters {
 			if a.Location == "internal" {
+				describeAdapterProfile(&a, true)
 				ignoredInternal = append(ignoredInternal, a)
 				continue
 			}
@@ -301,9 +431,10 @@ func (m *Manager) Adapters(ctx context.Context) (AdapterList, error) {
 
 	recommended := ""
 	configured := ""
-	if m.cfg.DefaultAdapter != "" {
-		if _, err := NormalizeAdapter(m.cfg.DefaultAdapter); err == nil {
-			configured = strings.ToLower(strings.TrimSpace(m.cfg.DefaultAdapter))
+	rawConfigured := firstNonEmpty(preferred, m.cfg.DefaultAdapter)
+	if rawConfigured != "" {
+		if norm, err := NormalizeAdapter(rawConfigured); err == nil {
+			configured = norm
 		}
 	}
 	configuredFound := false
@@ -314,31 +445,48 @@ func (m *Manager) Adapters(ctx context.Context) (AdapterList, error) {
 		}
 	}
 	if configuredFound {
-		// An explicitly configured default adapter is the lab's preferred
-		// primary adapter even when another controller happens to be hci0.
+		// An explicitly configured or pinned default adapter wins over auto-ranking.
 		recommended = configured
 	} else {
-		for _, a := range adapters {
-			if a.Powered && a.BusyBy == nil && a.TransportMode == "dual" && a.Version >= 9 {
-				recommended = a.ID
-				break
-			}
-		}
-		if recommended == "" {
+		// External USB dongles always rank ahead of host onboard controllers.
+		pick := func(fn func(Adapter) bool) string {
 			for _, a := range adapters {
-				if a.Powered && a.BusyBy == nil && a.TransportMode == "dual" {
-					recommended = a.ID
-					break
+				if fn(a) {
+					return a.ID
 				}
 			}
+			return ""
+		}
+		recommended = pick(func(a Adapter) bool {
+			return a.External && a.Powered && a.BusyBy == nil && a.TransportMode == "dual" && a.Version >= 9
+		})
+		if recommended == "" {
+			recommended = pick(func(a Adapter) bool {
+				return a.External && a.Powered && a.BusyBy == nil && a.TransportMode == "dual"
+			})
 		}
 		if recommended == "" {
-			for _, a := range adapters {
-				if a.Powered && a.BusyBy == nil {
-					recommended = a.ID
-					break
-				}
-			}
+			recommended = pick(func(a Adapter) bool {
+				return a.External && a.Powered && a.BusyBy == nil
+			})
+		}
+		if recommended == "" {
+			recommended = pick(func(a Adapter) bool {
+				return a.Powered && a.BusyBy == nil && a.TransportMode == "dual" && a.Version >= 9
+			})
+		}
+		if recommended == "" {
+			recommended = pick(func(a Adapter) bool {
+				return a.Powered && a.BusyBy == nil && a.TransportMode == "dual"
+			})
+		}
+		if recommended == "" {
+			recommended = pick(func(a Adapter) bool {
+				return a.Powered && a.BusyBy == nil
+			})
+		}
+		if recommended == "" {
+			recommended = pick(func(a Adapter) bool { return a.External })
 		}
 		if recommended == "" && len(adapters) > 0 {
 			recommended = adapters[0].ID
@@ -351,32 +499,61 @@ func (m *Manager) Adapters(ctx context.Context) (AdapterList, error) {
 	if configuredFound {
 		def = configured
 	}
-	if def == "" && !m.cfg.ExternalOnly {
+	if def == "" && !externalOnly {
 		def = "hci0"
 	}
 	capAvail, capErr := m.CaptureStatus()
+	sniffers := DiscoverSniffers()
+	otherUSB := DiscoverOtherBluetoothUSB()
 	caps := EvaluateCapabilities(adapters, configured, capAvail, capErr, false, "", nil)
-	applyExternalOnlySummary(&caps, m.cfg.ExternalOnly, len(adapters), len(ignoredInternal))
+	caps.SnifferCount = len(sniffers)
+	caps.OtherUSBCount = len(otherUSB)
+	applyExternalOnlySummary(&caps, externalOnly, len(adapters), len(ignoredInternal))
+	EnrichCapabilitiesRecommendations(&caps, adapters, ignoredInternal, sniffers)
 	return AdapterList{
-		Adapters:        adapters,
-		IgnoredInternal: ignoredInternal,
-		Sniffers:        DiscoverSniffers(),
-		ExternalOnly:    m.cfg.ExternalOnly,
-		Recommended:     recommended,
-		Default:         def,
-		Capabilities:    caps,
+		Adapters:         adapters,
+		IgnoredInternal:  ignoredInternal,
+		Sniffers:         sniffers,
+		OtherUSB:         otherUSB,
+		ExternalOnly:     externalOnly,
+		PreferredAdapter: preferred,
+		Recommended:      recommended,
+		Default:          def,
+		Capabilities:     caps,
 	}, nil
 }
 
 // DefaultAdapterFor returns the best default adapter for a transport when the
 // caller omitted `adapter`, falling back to DefaultAdapter().
 func (m *Manager) DefaultAdapterFor(ctx context.Context, transport string) string {
-	if m.cfg.DefaultAdapter != "" {
-		return m.cfg.DefaultAdapter
-	}
+	_, preferred := m.effectivePolicy()
+	targetPref := firstNonEmpty(preferred, m.cfg.DefaultAdapter)
 	list, err := m.Adapters(ctx)
 	if err != nil {
-		return m.DefaultAdapter()
+		return firstNonEmpty(targetPref, m.DefaultAdapter())
+	}
+	if targetPref != "" {
+		for _, a := range list.Adapters {
+			if a.ID != targetPref {
+				continue
+			}
+			switch strings.ToLower(transport) {
+			case "bredr":
+				if a.SupportsBREDR {
+					return a.ID
+				}
+			case "le":
+				if a.SupportsLE {
+					return a.ID
+				}
+			case "peripheral":
+				if a.SupportsPeripheral {
+					return a.ID
+				}
+			default:
+				return a.ID
+			}
+		}
 	}
 	switch strings.ToLower(transport) {
 	case "bredr":
@@ -412,8 +589,8 @@ func applyExternalOnlySummary(caps *CapabilitiesSummary, externalOnly bool, exte
 	caps.ExternalOnly = externalOnly
 	caps.IgnoredInternalCount = ignoredCount
 	if externalOnly && externalCount == 0 && ignoredCount > 0 {
-		caps.SummaryZH = fmt.Sprintf("仅检测到 %d 个主机内置蓝牙控制器，已按「仅外置 USB Dongle 模式」自动忽略；请插入外置 USB 蓝牙 dongle 后刷新（或设置 BT_EXTERNAL_ONLY=false 临时启用内置蓝牙）。", ignoredCount)
-		caps.SummaryEN = fmt.Sprintf("Only %d onboard Bluetooth controller(s) detected and ignored (external USB-only mode); plug in an external USB Bluetooth dongle or set BT_EXTERNAL_ONLY=false.", ignoredCount)
+		caps.SummaryZH = fmt.Sprintf("仅检测到 %d 个主机内置蓝牙控制器，已按「仅外置 USB Dongle 模式」自动忽略；可一键点击「启用内置蓝牙」立即使用，或插入外置 USB 蓝牙 dongle 后刷新。", ignoredCount)
+		caps.SummaryEN = fmt.Sprintf("Only %d onboard Bluetooth controller(s) detected and ignored (external USB-only mode); click \"Enable onboard Bluetooth\" to use immediately or plug in an external USB dongle.", ignoredCount)
 	}
 }
 
@@ -478,32 +655,98 @@ func readTrimmed(path string) string {
 // classifySnifferUSB maps a USB VID/PID/product string to a known external
 // over-the-air capture device. Such devices are serial sniffers, not hciN
 // controllers, so they must never be recommended as Bluetooth adapters.
-func classifySnifferUSB(vid, pid, product, manufacturer string) (kind, name, noteZH, noteEN string, ok bool) {
+func classifySnifferUSB(vid, pid, product, manufacturer string) (SnifferDevice, bool) {
 	vid = strings.ToLower(strings.TrimSpace(vid))
 	pid = strings.ToLower(strings.TrimSpace(pid))
 	prod := strings.ToLower(strings.TrimSpace(product))
 	switch {
 	case (vid == "1915" && pid == "522a") || strings.Contains(prod, "nrf sniffer"):
-		return "nrf-sniffer-ble",
-			"Nordic nRF Sniffer for Bluetooth LE",
-			"这是 OTA 空口抓包串口设备（不是 hciN 控制器），供 Wireshark/tshark 的 nrf_sniffer_ble extcap 使用。",
-			"This is an over-the-air capture serial device (not an hciN controller) used by the Wireshark/tshark nrf_sniffer_ble extcap.",
-			true
+		return SnifferDevice{
+			Kind:        "nrf-sniffer-ble",
+			Name:        "Nordic nRF Sniffer for Bluetooth LE",
+			NoteZH:      "这是 OTA 空口抓包串口设备（不是 hciN 控制器），供 Wireshark/tshark 的 nrf_sniffer_ble extcap 使用。",
+			NoteEN:      "This is an over-the-air capture serial device (not an hciN controller) used by the Wireshark/tshark nrf_sniffer_ble extcap.",
+			FirmwareZH:  "Nordic nRF Sniffer for Bluetooth LE（空口抓包串口固件）",
+			FirmwareEN:  "Nordic nRF Sniffer for Bluetooth LE (OTA capture serial firmware)",
+			PurposeZH:   "独立空口旁路嗅探器（不是 hciN 蓝牙适配器）：被动抓取真实空口 BLE 广播、连接建立、重传与加密握手，与主动测试卡物理隔离、零干扰。",
+			PurposeEN:   "Standalone over-the-air BLE sniffer (not an hciN adapter): passively captures real RF advertising, connections, retransmissions and pairing with zero interference.",
+			UsageHintZH: "怎么用：该设备不出现在 hciN 下拉框中；请用 Wireshark / tshark 的 nrf_sniffer_ble extcap 绑定下方 /dev/ttyACM* 串口抓包，生成抓包文件后可做深度协议分析。",
+			UsageHintEN: "How to use: it does not appear in hciN dropdowns; attach Wireshark/tshark nrf_sniffer_ble extcap to its /dev/ttyACM* port for OTA BLE capture.",
+			Actions:     []string{"capture", "hardware"},
+		}, true
 	case vid == "1d50" && pid == "6002":
-		return "ubertooth",
-			"Great Scott Gadgets Ubertooth One",
-			"这是外置蓝牙空口嗅探器（不是 hciN 控制器），配合 Ubertooth 工具与 Wireshark 使用。",
-			"This is an external Bluetooth over-the-air sniffer (not an hciN controller).",
-			true
+		return SnifferDevice{
+			Kind:        "ubertooth",
+			Name:        "Great Scott Gadgets Ubertooth One",
+			NoteZH:      "这是外置蓝牙空口嗅探器（不是 hciN 控制器），配合 Ubertooth 工具与 Wireshark 使用。",
+			NoteEN:      "This is an external Bluetooth over-the-air sniffer (not an hciN controller).",
+			FirmwareZH:  "Ubertooth Bluetooth 空口抓包固件",
+			FirmwareEN:  "Ubertooth Bluetooth OTA capture firmware",
+			PurposeZH:   "外置蓝牙空口嗅探器（不是 hciN 控制器）：用于旁路观察经典蓝牙/BLE 空口帧。",
+			PurposeEN:   "External Bluetooth OTA sniffer (not an hciN controller) for passive air-interface observation.",
+			UsageHintZH: "怎么用：使用 ubertooth-btle / ubertooth-rx 等工具配合 Wireshark 进行空口抓包，不参与 hciN 测试下拉框。",
+			UsageHintEN: "How to use: capture with ubertooth-btle / ubertooth-rx and Wireshark; it does not appear in hciN test dropdowns.",
+			Actions:     []string{"capture", "hardware"},
+		}, true
 	case strings.Contains(prod, "sniffle") ||
 		(vid == "0451" && (strings.Contains(prod, "cc1352") || strings.Contains(prod, "cc2652"))):
-		return "ti-sniffle",
-			"TI CC1352/CC2652 Sniffle",
-			"这是外置 BLE 空口嗅探器（不是 hciN 控制器），配合 Sniffle 固件与 Wireshark 使用。",
-			"This is an external BLE over-the-air sniffer (not an hciN controller).",
-			true
+		return SnifferDevice{
+			Kind:        "ti-sniffle",
+			Name:        "TI CC1352/CC2652 Sniffle",
+			NoteZH:      "这是外置 BLE 空口嗅探器（不是 hciN 控制器），配合 Sniffle 固件与 Wireshark 使用。",
+			NoteEN:      "This is an external BLE over-the-air sniffer (not an hciN controller).",
+			FirmwareZH:  "TI Sniffle（BLE 空口抓包固件）",
+			FirmwareEN:  "TI Sniffle (BLE OTA capture firmware)",
+			PurposeZH:   "外置 BLE 空口嗅探器（不是 hciN 控制器）：被动抓取 BLE 广播、连接参数与链路层报文。",
+			PurposeEN:   "External BLE OTA sniffer (not an hciN controller) for passive capture of BLE advertising, connection parameters and link-layer packets.",
+			UsageHintZH: "怎么用：通过下方串口使用 sniffle_extcap / Wireshark 进行空口抓包，不出现在 hciN 下拉框中。",
+			UsageHintEN: "How to use: attach sniffle_extcap / Wireshark to its serial port for OTA capture; it does not appear in hciN dropdowns.",
+			Actions:     []string{"capture", "hardware"},
+		}, true
 	}
-	return "", "", "", "", false
+	return SnifferDevice{}, false
+}
+
+// classifyOtherBluetoothUSB identifies known non-HCI Nordic Bluetooth USB
+// modes (DFU bootloader or Connectivity serial firmware) so users immediately
+// understand why the dongle is absent from BlueZ hciN adapters.
+func classifyOtherBluetoothUSB(vid, pid, product, manufacturer string) (OtherUSBDevice, bool) {
+	vid = strings.ToLower(strings.TrimSpace(vid))
+	pid = strings.ToLower(strings.TrimSpace(pid))
+	prod := strings.ToLower(strings.TrimSpace(product))
+	if _, isSniffer := classifySnifferUSB(vid, pid, product, manufacturer); isSniffer {
+		return OtherUSBDevice{}, false
+	}
+	switch {
+	case vid == "1915" && pid == "521f":
+		return OtherUSBDevice{
+			Kind:        "nrf-dfu",
+			Name:        "Nordic nRF52840 Dongle (DFU Bootloader)",
+			FirmwareZH:  "Nordic Open DFU Bootloader（待刷写固件模式，非 HCI / 非 Sniffer）",
+			FirmwareEN:  "Nordic Open DFU Bootloader (flashing mode, not HCI / not Sniffer)",
+			PurposeZH:   "处于固件烧录引导模式：目前既不能作为 hciN 控制器测试，也不能作为空口 Sniffer 抓包。",
+			PurposeEN:   "In firmware flashing bootloader mode: currently unusable as either an hciN controller or an OTA sniffer.",
+			UsageHintZH: "怎么用：用 nRF Connect Programmer / nrfutil 刷入 Zephyr hci_usb（作为 BLE Fixture 靶机卡）或 Nordic nRF Sniffer for BLE（作为空口抓包卡）。",
+			UsageHintEN: "How to use: flash Zephyr hci_usb (for BLE Fixture host) or Nordic nRF Sniffer for BLE (for OTA capture) via nRF Connect Programmer or nrfutil.",
+			WarningZH:   "此设备尚未运行可用业务固件，刷写前无法参与测试或抓包。",
+			WarningEN:   "This device is waiting for firmware and cannot run tests or captures until flashed.",
+		}, true
+	case (vid == "1915" && (pid == "520f" || pid == "c00a")) ||
+		(vid == "1915" && strings.Contains(prod, "connectivity")):
+		return OtherUSBDevice{
+			Kind:        "nrf-connectivity",
+			Name:        "Nordic nRF52 Connectivity (Serial Firmware)",
+			FirmwareZH:  "Nordic nRF52 Connectivity 串口固件（非标准 hciN 控制器）",
+			FirmwareEN:  "Nordic nRF52 Connectivity serial firmware (not a standard hciN controller)",
+			PurposeZH:   "这是 Nordic 私有串口协议固件，BlueZ 不会将其识别为 hciN 蓝牙适配器。",
+			PurposeEN:   "Uses Nordic's proprietary serial connectivity protocol, so BlueZ does not expose it as an hciN adapter.",
+			UsageHintZH: "怎么用：如需接入本平台作为 BLE Fixture 靶机卡，请重刷 Zephyr hci_usb（2fe3:000b）；如需空口抓包，请重刷 nRF Sniffer for BLE（1915:522a）。",
+			UsageHintEN: "How to use: reflash Zephyr hci_usb (2fe3:000b) to use it as a BLE Fixture host, or nRF Sniffer for BLE (1915:522a) for OTA capture.",
+			WarningZH:   "Connectivity 固件无法直接被本平台当作 hciN 适配器调用。",
+			WarningEN:   "Connectivity firmware cannot be used directly as an hciN adapter by this tool.",
+		}, true
+	}
+	return OtherUSBDevice{}, false
 }
 
 // discoverSnifferPorts collects ttyACM/ttyUSB device names exposed by the USB
@@ -565,22 +808,17 @@ func DiscoverSniffers() []SnifferDevice {
 		}
 		product := readTrimmed(filepath.Join(usbDir, "product"))
 		manufacturer := readTrimmed(filepath.Join(usbDir, "manufacturer"))
-		kind, name, noteZH, noteEN, ok := classifySnifferUSB(vid, pid, product, manufacturer)
+		dev, ok := classifySnifferUSB(vid, pid, product, manufacturer)
 		if !ok {
 			continue
 		}
-		out = append(out, SnifferDevice{
-			Kind:         kind,
-			Name:         name,
-			VID:          strings.ToLower(vid),
-			PID:          strings.ToLower(pid),
-			Product:      product,
-			Manufacturer: manufacturer,
-			Serial:       readTrimmed(filepath.Join(usbDir, "serial")),
-			Ports:        discoverSnifferPorts(usbDir),
-			NoteZH:       noteZH,
-			NoteEN:       noteEN,
-		})
+		dev.VID = strings.ToLower(vid)
+		dev.PID = strings.ToLower(pid)
+		dev.Product = product
+		dev.Manufacturer = manufacturer
+		dev.Serial = readTrimmed(filepath.Join(usbDir, "serial"))
+		dev.Ports = discoverSnifferPorts(usbDir)
+		out = append(out, dev)
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		if out[i].Name != out[j].Name {
@@ -594,6 +832,48 @@ func DiscoverSniffers() []SnifferDevice {
 			pj = out[j].Ports[0]
 		}
 		return pi < pj
+	})
+	return out
+}
+
+// DiscoverOtherBluetoothUSB scans read-only sysfs for known non-HCI Bluetooth
+// USB dongles (such as DFU bootloaders or Nordic Connectivity serial firmware).
+// It always returns a non-nil slice.
+func DiscoverOtherBluetoothUSB() []OtherUSBDevice {
+	out := []OtherUSBDevice{}
+	entries, err := os.ReadDir("/sys/bus/usb/devices")
+	if err != nil {
+		return out
+	}
+	for _, entry := range entries {
+		if strings.Contains(entry.Name(), ":") {
+			continue
+		}
+		usbDir := filepath.Join("/sys/bus/usb/devices", entry.Name())
+		vid := readTrimmed(filepath.Join(usbDir, "idVendor"))
+		pid := readTrimmed(filepath.Join(usbDir, "idProduct"))
+		if vid == "" || pid == "" {
+			continue
+		}
+		product := readTrimmed(filepath.Join(usbDir, "product"))
+		manufacturer := readTrimmed(filepath.Join(usbDir, "manufacturer"))
+		dev, ok := classifyOtherBluetoothUSB(vid, pid, product, manufacturer)
+		if !ok {
+			continue
+		}
+		dev.VID = strings.ToLower(vid)
+		dev.PID = strings.ToLower(pid)
+		dev.Product = product
+		dev.Manufacturer = manufacturer
+		dev.Serial = readTrimmed(filepath.Join(usbDir, "serial"))
+		dev.Ports = discoverSnifferPorts(usbDir)
+		out = append(out, dev)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Name != out[j].Name {
+			return out[i].Name < out[j].Name
+		}
+		return out[i].Serial < out[j].Serial
 	})
 	return out
 }

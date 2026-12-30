@@ -1,11 +1,29 @@
 <script setup>
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { L } from '../i18n.js'
-import { store } from '../store.js'
+import { toast, toastError } from '../toast.js'
+import { store, updateAdapterPolicy } from '../store.js'
 import { transportModeLabel, detectedRoleLabel } from '../format.js'
 import AppIcon from '../components/AppIcon.vue'
 
 const caps = computed(() => store.capabilities)
+const policyBusy = ref(false)
+const internalEnabled = computed(() => (store.adapters || []).some((a) => a && a.location === 'internal'))
+const totalExternal = computed(() => (store.adapters || []).length + (store.sniffers || []).length + (store.otherUsb || []).length)
+
+async function toggleExternalOnly(externalOnly) {
+  policyBusy.value = true
+  try {
+    await updateAdapterPolicy({ external_only: externalOnly })
+    toast(externalOnly
+      ? L('已切换为仅外置 USB 模式', 'Switched to external USB-only mode')
+      : L('已启用宿主机内置蓝牙控制器', 'Enabled host onboard Bluetooth controller(s)'))
+  } catch (err) {
+    toastError(err)
+  } finally {
+    policyBusy.value = false
+  }
+}
 
 const roles = [
   {
@@ -171,19 +189,36 @@ const kits = [
           <h2>{{ L('当前主机实时检测结果', 'Live host hardware detection') }}</h2>
           <p>{{ L(caps.summary_zh || '', caps.summary_en || '') }}</p>
         </div>
-        <span class="badge info mono">{{ caps.topology }}</span>
+        <div class="row gap-sm wrap">
+          <span class="badge success">{{ totalExternal }} {{ L('个外接设备', 'external USB') }}</span>
+          <span class="badge info mono">{{ caps.topology }}</span>
+        </div>
       </div>
-      <p v-if="store.ignoredInternal && store.ignoredInternal.length" class="small muted mb">
-        {{ L(`已按「仅外置 USB Dongle 模式 (BT_EXTERNAL_ONLY=true)」忽略主机内置控制器：`, `Ignored onboard controller(s) under BT_EXTERNAL_ONLY=true: `) }}
-        <span class="mono">{{ store.ignoredInternal.map((a) => `${a.id}${a.usb ? ` (${a.usb.vid}:${a.usb.pid})` : ''}`).join(', ') }}</span>
-      </p>
+      <div v-if="(store.ignoredInternal && store.ignoredInternal.length) || internalEnabled" class="hw-policy-bar">
+        <div class="hw-policy-info">
+          <AppIcon name="info" :size="14" />
+          <span v-if="store.externalOnly && store.ignoredInternal && store.ignoredInternal.length">
+            {{ L(`已按「仅外置 USB 模式」隐藏主机内置控制器：`, `Hidden onboard controller(s): `) }}
+            <span class="mono">{{ store.ignoredInternal.map((a) => `${a.id}${a.usb ? ` (${a.usb.vid}:${a.usb.pid})` : ''}`).join(', ') }}</span>
+          </span>
+          <span v-else>{{ L('已同时启用宿主机内置蓝牙（外置 USB Dongle 仍优先推荐）。', 'Onboard Bluetooth enabled alongside external USB dongles.') }}</span>
+        </div>
+        <button v-if="store.externalOnly && store.ignoredInternal && store.ignoredInternal.length" class="button primary tiny" type="button" :disabled="policyBusy" @click="toggleExternalOnly(false)">
+          {{ policyBusy ? L('启用中...', 'Enabling...') : L('一键启用内置蓝牙', 'Enable onboard BT') }}
+        </button>
+        <button v-else class="button secondary tiny" type="button" :disabled="policyBusy" @click="toggleExternalOnly(true)">
+          {{ policyBusy ? L('切换中...', 'Switching...') : L('仅用外置 USB 模式', 'External USB only') }}
+        </button>
+      </div>
       <div v-if="store.adapters.length" class="table-wrap">
         <table class="iface-table">
           <thead>
             <tr>
               <th>{{ L('适配器', 'Adapter') }}</th>
+              <th>{{ L('来源', 'Source') }}</th>
               <th>{{ L('硬件类型', 'Transport') }}</th>
               <th>{{ L('自动分配角色', 'Detected role') }}</th>
+              <th>{{ L('识别固件 / 用途', 'Firmware / Purpose') }}</th>
               <th>USB / {{ L('版本', 'Version') }}</th>
               <th>{{ L('状态', 'State') }}</th>
             </tr>
@@ -191,8 +226,13 @@ const kits = [
           <tbody>
             <tr v-for="a in store.adapters" :key="a.id">
               <td class="mono">{{ a.id }} <span class="table-secondary">{{ a.address }}</span></td>
+              <td><span class="badge" :class="a.location === 'internal' ? 'warning' : 'success'">{{ a.location === 'internal' ? L('宿主机内置', 'Onboard') : L('外置 USB', 'External USB') }}</span></td>
               <td><span class="badge" :class="a.transport_mode === 'dual' ? 'info' : 'neutral'">{{ transportModeLabel(a.transport_mode) }}</span></td>
               <td class="small">{{ detectedRoleLabel(a.detected_role) }}</td>
+              <td class="small hw-col-wrap">
+                <span class="table-primary">{{ L(a.firmware_zh || '—', a.firmware_en || '—') }}</span>
+                <span class="table-secondary">{{ L(a.purpose_zh || '', a.purpose_en || '') }}</span>
+              </td>
               <td class="mono small">{{ a.usb ? `${a.usb.vid}:${a.usb.pid}` : '—' }} · BT {{ a.version_name || a.version }}</td>
               <td><span class="badge" :class="a.powered ? 'success' : 'danger'">{{ a.powered ? L('已上电', 'Powered') : L('未上电', 'Off') }}</span></td>
             </tr>
@@ -213,6 +253,7 @@ const kits = [
                 <th>{{ L('名称', 'Name') }}</th>
                 <th>VID:PID</th>
                 <th>{{ L('串口', 'Serial ports') }}</th>
+                <th>{{ L('识别固件 / 用途', 'Firmware / Purpose') }}</th>
               </tr>
             </thead>
             <tbody>
@@ -223,6 +264,39 @@ const kits = [
                 </td>
                 <td class="mono small">{{ s.vid && s.pid ? `${s.vid}:${s.pid}` : '—' }}</td>
                 <td class="mono small">{{ s.ports && s.ports.length ? s.ports.join(', ') : '—' }}</td>
+                <td class="small hw-col-wrap">
+                  <span class="table-primary">{{ L(s.firmware_zh || s.note_zh || '', s.firmware_en || s.note_en || '') || '—' }}</span>
+                  <span class="table-secondary">{{ L(s.purpose_zh || '', s.purpose_en || '') }}</span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <div v-if="store.otherUsb && store.otherUsb.length" class="mt">
+        <div class="card-head">
+          <div>
+            <h3>{{ L('其他非 HCI 蓝牙 USB 设备（需刷固件）', 'Other non-HCI Bluetooth USB devices (needs firmware)') }}</h3>
+            <p>{{ L('检测到处于 DFU 或私有串口模式的蓝牙 USB 设备，刷写对应固件后才能投入测试或抓包。', 'Detected Bluetooth USB devices in DFU or proprietary serial mode.') }}</p>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="iface-table">
+            <thead>
+              <tr>
+                <th>{{ L('名称', 'Name') }}</th>
+                <th>VID:PID</th>
+                <th>{{ L('识别固件 / 处置建议', 'Firmware / Guidance') }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="(u, i) in store.otherUsb" :key="u.serial || u.vid + ':' + u.pid || i">
+                <td><span class="table-primary">{{ u.name }}</span></td>
+                <td class="mono small">{{ u.vid }}:{{ u.pid }}</td>
+                <td class="small hw-col-wrap">
+                  <span class="table-primary">{{ L(u.firmware_zh, u.firmware_en) }}</span>
+                  <span class="table-secondary">{{ L(u.usage_hint_zh, u.usage_hint_en) }}</span>
+                </td>
               </tr>
             </tbody>
           </table>

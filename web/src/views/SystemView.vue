@@ -2,17 +2,36 @@
 import { computed, onMounted, ref } from 'vue'
 import { api } from '../api.js'
 import { L } from '../i18n.js'
-import { toastError } from '../toast.js'
-import { store } from '../store.js'
+import { toast, toastError } from '../toast.js'
+import { store, updateAdapterPolicy } from '../store.js'
 import { transportModeLabel, detectedRoleLabel } from '../format.js'
 import AppIcon from '../components/AppIcon.vue'
 
 const data = ref(null)
 const loading = ref(true)
+const policyBusy = ref(false)
 const error = ref('')
 
 const adapters = computed(() => (store.adapters && store.adapters.length ? store.adapters : (data.value && Array.isArray(data.value.adapters) ? data.value.adapters : [])))
+const internalEnabled = computed(() => adapters.value.some((a) => a && a.location === 'internal'))
 const sniffers = computed(() => (store.sniffers && store.sniffers.length ? store.sniffers : (data.value && Array.isArray(data.value.sniffers) ? data.value.sniffers : [])))
+const otherUsb = computed(() => (store.otherUsb && store.otherUsb.length ? store.otherUsb : (data.value && Array.isArray(data.value.other_usb) ? data.value.other_usb : [])))
+const ignoredInternal = computed(() => (store.ignoredInternal ? store.ignoredInternal : (data.value && Array.isArray(data.value.ignored_internal) ? data.value.ignored_internal : [])))
+
+async function toggleExternalOnly(externalOnly) {
+  policyBusy.value = true
+  try {
+    await updateAdapterPolicy({ external_only: externalOnly })
+    await load()
+    toast(externalOnly
+      ? L('已切换为仅外置 USB 模式', 'Switched to external USB-only mode')
+      : L('已启用宿主机内置蓝牙控制器', 'Enabled host onboard Bluetooth controller(s)'))
+  } catch (err) {
+    toastError(err)
+  } finally {
+    policyBusy.value = false
+  }
+}
 const recommended = computed(() => store.recommendedAdapter || (data.value && data.value.recommended_adapter) || '')
 const tools = computed(() => (data.value && Array.isArray(data.value.tools) ? data.value.tools : []))
 const missingRequired = computed(() => tools.value.filter((t) => t && t.required && !t.available))
@@ -125,12 +144,19 @@ onMounted(load)
         </div>
       </div>
 
-      <div v-if="store.ignoredInternal && store.ignoredInternal.length" class="notice info mb">
+      <div v-if="ignoredInternal.length || internalEnabled" class="notice info mb">
         <span class="notice-mark"><AppIcon name="info" :size="14" /></span>
-        <div>
-          <strong>{{ L('仅外置 USB Dongle 模式', 'External USB-only mode') }}</strong>
-          <p>{{ L(`已自动忽略 ${store.ignoredInternal.length} 个主机内置/板载蓝牙控制器：`, `Ignored ${store.ignoredInternal.length} onboard controller(s): `) }}<span class="mono">{{ store.ignoredInternal.map((a) => `${a.id}${a.usb ? ` (${a.usb.vid}:${a.usb.pid})` : ''}`).join(', ') }}</span>{{ L('（可通过 BT_EXTERNAL_ONLY=false 开启使用）。', ' (set BT_EXTERNAL_ONLY=false to include).') }}</p>
+        <div class="grow">
+          <strong>{{ store.externalOnly ? L('仅外置 USB Dongle 模式', 'External USB-only mode') : L('已启用宿主机内置蓝牙（外置卡优先）', 'Onboard Bluetooth enabled (external preferred)') }}</strong>
+          <p v-if="ignoredInternal.length">{{ L(`已自动忽略 ${ignoredInternal.length} 个主机内置/板载蓝牙控制器：`, `Ignored ${ignoredInternal.length} onboard controller(s): `) }}<span class="mono">{{ ignoredInternal.map((a) => `${a.id}${a.usb ? ` (${a.usb.vid}:${a.usb.pid})` : ''}${a.firmware_zh ? ` · ${L(a.firmware_zh, a.firmware_en || a.firmware_zh)}` : ''}`).join('；') }}</span></p>
+          <p v-else>{{ L('当前允许在测试时灵活选用宿主机内置蓝牙控制器；若同时接入外置 USB Dongle，系统仍优先推荐外置卡。', 'Host onboard Bluetooth is selectable alongside external USB dongles (external dongles remain recommended first).') }}</p>
         </div>
+        <button v-if="store.externalOnly && ignoredInternal.length" class="button primary small" type="button" :disabled="policyBusy" @click="toggleExternalOnly(false)">
+          {{ policyBusy ? L('启用中...', 'Enabling...') : L('一键启用内置蓝牙', 'Enable onboard BT') }}
+        </button>
+        <button v-else class="button secondary small" type="button" :disabled="policyBusy" @click="toggleExternalOnly(true)">
+          {{ policyBusy ? L('切换中...', 'Switching...') : L('仅用外置 USB 模式', 'External USB only') }}
+        </button>
       </div>
 
       <div class="grid equal mb">
@@ -192,6 +218,7 @@ onMounted(load)
                 <th>{{ L('版本 / 厂商', 'Version / Manufacturer') }}</th>
                 <th>USB</th>
                 <th>{{ L('驱动', 'Driver') }}</th>
+                <th>{{ L('识别固件 / 用途', 'Firmware / Purpose') }}</th>
                 <th>{{ L('能力', 'Capabilities') }}</th>
                 <th>{{ L('状态', 'State') }}</th>
               </tr>
@@ -209,11 +236,16 @@ onMounted(load)
                 </td>
                 <td class="mono small">{{ a.usb ? `${a.usb.vid}:${a.usb.pid}` : '—' }}<span v-if="a.usb && a.usb.product" class="table-secondary"> {{ a.usb.product }}</span></td>
                 <td class="mono small">{{ a.driver || '—' }}</td>
+                <td class="small hw-col-wrap">
+                  <span class="table-primary">{{ L(a.firmware_zh || '—', a.firmware_en || '—') }}</span>
+                  <span class="table-secondary">{{ L(a.purpose_zh || '', a.purpose_en || '') }}</span>
+                </td>
                 <td>
                   <div class="flag-row">
                     <span v-if="a.powered" class="badge success">{{ L('已上电', 'Powered') }}</span>
                     <span v-else class="badge danger">{{ L('未上电', 'Off') }}</span>
-                    <span v-if="a.location === 'external'" class="badge success">{{ L('外置 USB', 'External USB') }}</span>
+                    <span v-if="a.location === 'internal'" class="badge warning">{{ L('宿主机内置', 'Onboard') }}</span>
+                    <span v-else-if="a.location === 'external'" class="badge success">{{ L('外置 USB', 'External USB') }}</span>
                     <span v-if="a.transport_mode" class="badge" :class="a.transport_mode === 'dual' ? 'info' : 'neutral'">{{ transportModeLabel(a.transport_mode) }}</span>
                     <span v-if="a.detected_role" class="chip">{{ detectedRoleLabel(a.detected_role) }}</span>
                     <span v-if="a.discoverable" class="badge info">{{ L('可被发现', 'Discoverable') }}</span>
@@ -250,7 +282,7 @@ onMounted(load)
                 <th>VID:PID</th>
                 <th>{{ L('串口', 'Serial ports') }} <span class="mono">/dev/ttyACM*</span></th>
                 <th>{{ L('序列号', 'Serial') }}</th>
-                <th>{{ L('说明', 'Note') }}</th>
+                <th>{{ L('识别固件 / 用途说明', 'Firmware / Purpose') }}</th>
               </tr>
             </thead>
             <tbody>
@@ -262,13 +294,49 @@ onMounted(load)
                 <td class="mono small">{{ s.vid && s.pid ? `${s.vid}:${s.pid}` : '—' }}</td>
                 <td class="mono small">{{ s.ports && s.ports.length ? s.ports.join(', ') : '—' }}</td>
                 <td class="mono small">{{ s.serial || '—' }}</td>
-                <td class="small muted">{{ L(s.note_zh || s.note_en || '', s.note_en || s.note_zh || '') || '—' }}</td>
+                <td class="small muted">
+                  <span class="table-primary">{{ L(s.firmware_zh || s.note_zh || '', s.firmware_en || s.note_en || '') || '—' }}</span>
+                  <span class="table-secondary">{{ L(s.purpose_zh || s.note_zh || '', s.purpose_en || s.note_en || '') }}</span>
+                </td>
               </tr>
             </tbody>
           </table>
         </div>
         <div v-else class="empty">
           {{ L('未检测到独立空口 Sniffer。蓝色 nRF52840 等 OTA 嗅探器（如 1915:522a）会显示在这里，而不会出现在上方 hciN 适配器列表中。', 'No standalone OTA sniffer detected. OTA sniffers such as the blue nRF52840 (1915:522a) appear here, not in the hciN adapter list above.') }}
+        </div>
+      </div>
+
+      <div v-if="otherUsb.length" class="card card-pad mb">
+        <div class="card-head">
+          <div>
+            <h2>{{ L('其他非 HCI 蓝牙 USB 设备（需刷固件）', 'Other non-HCI Bluetooth USB devices (needs firmware)') }}</h2>
+            <p>{{ L('以下设备已接入 USB，但处于 DFU 引导或私有串口固件模式，无法被 BlueZ 识别为 hciN。', 'Attached USB devices currently in DFU bootloader or proprietary serial mode, not exposed as hciN by BlueZ.') }}</p>
+          </div>
+          <span class="badge warning">{{ otherUsb.length }}</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>{{ L('名称', 'Name') }}</th>
+                <th>VID:PID</th>
+                <th>{{ L('串口', 'Serial ports') }}</th>
+                <th>{{ L('识别固件 / 处置建议', 'Firmware / Guidance') }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="(u, i) in otherUsb" :key="u.serial || u.vid + ':' + u.pid || i">
+                <td><span class="table-primary">{{ u.name }}</span></td>
+                <td class="mono small">{{ u.vid }}:{{ u.pid }}</td>
+                <td class="mono small">{{ u.ports && u.ports.length ? u.ports.join(', ') : '—' }}</td>
+                <td class="small">
+                  <span class="table-primary">{{ L(u.firmware_zh, u.firmware_en) }}</span>
+                  <span class="table-secondary">{{ L(u.usage_hint_zh, u.usage_hint_en) }}</span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
         </div>
       </div>
 

@@ -46,7 +46,9 @@ type Snapshot struct {
 	Adapters           []bluetooth.Adapter           `json:"adapters"`
 	IgnoredInternal    []bluetooth.Adapter           `json:"ignored_internal,omitempty"`
 	Sniffers           []bluetooth.SnifferDevice     `json:"sniffers"`
+	OtherUSB           []bluetooth.OtherUSBDevice    `json:"other_usb"`
 	ExternalOnly       bool                          `json:"external_only"`
+	PreferredAdapter   string                        `json:"preferred_adapter,omitempty"`
 	AdapterError       string                        `json:"adapter_error,omitempty"`
 	RecommendedAdapter string                        `json:"recommended_adapter"`
 	Capabilities       bluetooth.CapabilitiesSummary `json:"capabilities"`
@@ -131,7 +133,9 @@ func (s *Service) Info(ctx context.Context) Snapshot {
 	for _, t := range tools {
 		toolAvail[t.Name] = t.Available
 	}
-	snap.ExternalOnly = s.cfg.ExternalOnly
+	policy := s.bt.AdapterPolicy()
+	snap.ExternalOnly = policy.ExternalOnly
+	snap.PreferredAdapter = policy.PreferredAdapter
 	if list, err := s.bt.Adapters(ctx); err == nil {
 		snap.Adapters = list.Adapters
 		snap.IgnoredInternal = list.IgnoredInternal
@@ -139,11 +143,20 @@ func (s *Service) Info(ctx context.Context) Snapshot {
 		if snap.Sniffers == nil {
 			snap.Sniffers = bluetooth.DiscoverSniffers()
 		}
+		snap.OtherUSB = list.OtherUSB
+		if snap.OtherUSB == nil {
+			snap.OtherUSB = bluetooth.DiscoverOtherBluetoothUSB()
+		}
 		snap.ExternalOnly = list.ExternalOnly
+		snap.PreferredAdapter = list.PreferredAdapter
 		snap.RecommendedAdapter = list.Recommended
+		configuredPref := list.PreferredAdapter
+		if configuredPref == "" {
+			configuredPref = s.cfg.DefaultAdapter
+		}
 		snap.Capabilities = bluetooth.EvaluateCapabilities(
 			list.Adapters,
-			s.cfg.DefaultAdapter,
+			configuredPref,
 			snap.CaptureAvailable,
 			snap.CaptureError,
 			helper.Available,
@@ -152,14 +165,18 @@ func (s *Service) Info(ctx context.Context) Snapshot {
 		)
 		snap.Capabilities.ExternalOnly = list.ExternalOnly
 		snap.Capabilities.IgnoredInternalCount = len(list.IgnoredInternal)
+		snap.Capabilities.SnifferCount = len(snap.Sniffers)
+		snap.Capabilities.OtherUSBCount = len(snap.OtherUSB)
 		if list.ExternalOnly && len(list.Adapters) == 0 && len(list.IgnoredInternal) > 0 {
 			snap.Capabilities.SummaryZH = list.Capabilities.SummaryZH
 			snap.Capabilities.SummaryEN = list.Capabilities.SummaryEN
 		}
+		bluetooth.EnrichCapabilitiesRecommendations(&snap.Capabilities, snap.Adapters, snap.IgnoredInternal, snap.Sniffers)
 	} else {
 		snap.AdapterError = err.Error()
 		snap.Adapters = []bluetooth.Adapter{}
 		snap.Sniffers = bluetooth.DiscoverSniffers()
+		snap.OtherUSB = bluetooth.DiscoverOtherBluetoothUSB()
 		snap.Capabilities = bluetooth.EvaluateCapabilities(
 			nil,
 			s.cfg.DefaultAdapter,
@@ -169,10 +186,16 @@ func (s *Service) Info(ctx context.Context) Snapshot {
 			helper.Error,
 			toolAvail,
 		)
-		snap.Capabilities.ExternalOnly = s.cfg.ExternalOnly
+		snap.Capabilities.ExternalOnly = policy.ExternalOnly
+		snap.Capabilities.SnifferCount = len(snap.Sniffers)
+		snap.Capabilities.OtherUSBCount = len(snap.OtherUSB)
+		bluetooth.EnrichCapabilitiesRecommendations(&snap.Capabilities, snap.Adapters, snap.IgnoredInternal, snap.Sniffers)
 	}
 	if snap.Sniffers == nil {
 		snap.Sniffers = []bluetooth.SnifferDevice{}
+	}
+	if snap.OtherUSB == nil {
+		snap.OtherUSB = []bluetooth.OtherUSBDevice{}
 	}
 	return snap
 }

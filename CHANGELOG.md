@@ -6,6 +6,12 @@
 
 ### 新增
 
+- 运行时内置蓝牙策略与智能推荐测试：
+  - 新增 `POST /api/v1/adapters/policy` 运行时接口（持久化至 `<DataDir>/adapter_policy.json`），支持免重启一键启用/隐藏宿主机内置蓝牙卡（`external_only`）以及手动指定/恢复默认主卡（`preferred_adapter`）；启用内置卡时仍保持外置 USB Dongle 优先推荐，并为内置卡标注「宿主机内置」徽章与外设干扰提示。
+  - 后端新增 `CapabilitiesSummary.Recommendations`（智能推荐测试方案），结合当前可用外置/内置 HCI 卡、BLE Fixture 承载卡与空口 Sniffer 自动输出带预填参数与推荐理由的执行入口；总览页展示「智能推荐测试方案」卡片，`AdapterSelect` 支持一键启用内置蓝牙，`ScanView` 支持 `?adapter=` 与 `?transport=` 预填。
+- 已连接硬件设备全景与固件/用途识别：
+  - 后端为 `Adapter`、`SnifferDevice` 新增 `firmware_zh`/`firmware_en`、`purpose_zh`/`purpose_en`、`usage_hint_zh`/`usage_hint_en`、`warning_zh`/`warning_en`（`Adapter`）、`actions` 字段，并新增 `DiscoverOtherBluetoothUSB()` / `other_usb` 检测 Nordic DFU（`1915:521f`）与 Connectivity 串口固件（`1915:520f` / `1915:c00a`）；`CapabilitiesSummary` 新增 `sniffer_count`、`other_usb_count`。
+  - 总览页首屏指标卡改为展示外接 USB 硬件总数（HCI + 空口 Sniffer + 待刷固件），新增「已连接硬件设备全景与使用指南」卡片网格展示每台设备的固件、作用、执行指引、告警提示与直达操作按钮（含折叠的已忽略内置控制器说明）；顶栏 pill、系统页与硬件页同步一致展示。
 - 内置「BLE Fixture 模式」：新增 `GET /api/v1/fixture`、`POST /api/v1/fixture/start`、`POST /api/v1/fixture/stop`、`GET /api/v1/fixture/log`。Python helper 新增常驻 `fixture` 子命令，通过 BlueZ D-Bus 注册测试服务、设备信息服务与可连接广播；暴露 `9fbb0001…` 测试服务、`9fbb0002…` 写入/回读特征、`2a00` 探针特征，实时统计目标端 `WriteValue` 与 `BTDS+seq` 末次序号。
 - 控制台新增「BLE Fixture 模式」页面与导航：适配器/名称配置、启动/停止、目标地址、UUID、写入统计与实时日志；可一键跳转 BLE 测试并预填目标地址与场景。Fixture 运行期间通过 `ble-fixture` 租约独占适配器，停止或 helper 退出时自动释放。
 - 文档与测试补充：API、架构、硬件指南同步 Fixture 协议与租约说明；新增 Fixture 请求校验、状态与租约冲突测试。

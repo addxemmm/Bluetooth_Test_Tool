@@ -1,7 +1,8 @@
 <script setup>
-import { computed } from 'vue'
-import { store, adapterSupports } from '../store.js'
+import { computed, ref } from 'vue'
+import { store, adapterSupports, updateAdapterPolicy } from '../store.js'
 import { L } from '../i18n.js'
+import { toast, toastError } from '../toast.js'
 import { transportModeLabel, detectedRoleLabel } from '../format.js'
 import AppIcon from './AppIcon.vue'
 
@@ -14,9 +15,16 @@ const props = defineProps({
 })
 const emit = defineEmits(['update:modelValue'])
 
+const toggling = ref(false)
 const list = computed(() => (props.adapters === null ? store.adapters : props.adapters) || [])
 const selected = computed(() => list.value.find((a) => a && a.id === props.modelValue) || null)
 const selectedSupported = computed(() => (!selected.value || adapterSupports(selected.value, props.requireTransport)))
+const hiddenInternalCount = computed(() => (store.ignoredInternal && store.ignoredInternal.length) || 0)
+
+function locationTag(a) {
+  if (!a) return ''
+  return a.location === 'internal' ? L('宿主机内置', 'Onboard') : L('外置 USB', 'External USB')
+}
 
 function mismatchSuffix() {
   switch (props.requireTransport) {
@@ -30,6 +38,7 @@ function mismatchSuffix() {
 
 function optionLabel(a) {
   const parts = [a.id]
+  if (a.location === 'internal' || a.location === 'external') parts.push(locationTag(a))
   if (a.transport_mode) parts.push(transportModeLabel(a.transport_mode))
   const nm = a.usb && a.usb.product ? a.usb.product : (a.alias || a.name)
   if (nm) parts.push(nm)
@@ -55,6 +64,21 @@ function optionDisabled(a) {
 function onChange(e) {
   emit('update:modelValue', e.target.value)
 }
+
+async function enableInternal() {
+  toggling.value = true
+  try {
+    const res = await updateAdapterPolicy({ external_only: false })
+    toast(L('已启用宿主机内置蓝牙控制器', 'Enabled host onboard Bluetooth controller(s)'))
+    if (!props.modelValue && res && res.recommended) {
+      emit('update:modelValue', res.recommended)
+    }
+  } catch (err) {
+    toastError(err)
+  } finally {
+    toggling.value = false
+  }
+}
 </script>
 
 <template>
@@ -71,13 +95,20 @@ function onChange(e) {
     </select>
     <p v-if="!list.length" class="field-hint warn">
       <AppIcon name="alert" :size="13" />
-      <span v-if="store.ignoredInternal && store.ignoredInternal.length">{{ L(`仅检测到 ${store.ignoredInternal.length} 个主机内置蓝牙控制器，已按「仅外置 USB Dongle 模式」自动忽略。请插入外置 USB 蓝牙适配器（或设置 BT_EXTERNAL_ONLY=false）。`, `Only ${store.ignoredInternal.length} onboard Bluetooth controller(s) detected and ignored (external USB-only mode). Plug in an external USB dongle or set BT_EXTERNAL_ONLY=false.`) }}</span>
+      <span v-if="hiddenInternalCount">
+        {{ L(`仅检测到 ${hiddenInternalCount} 个宿主机内置蓝牙控制器（默认仅用外置 USB 模式）。`, `Only ${hiddenInternalCount} host onboard Bluetooth controller(s) detected (external USB-only mode).`) }}
+        <button class="button secondary tiny ml" type="button" :disabled="toggling" @click="enableInternal">
+          {{ toggling ? L('启用中...', 'Enabling...') : L('一键启用内置蓝牙', 'Enable onboard BT') }}
+        </button>
+      </span>
       <span v-else>{{ L('未检测到蓝牙适配器，请确认宿主机 BlueZ 正常运行、D-Bus 已挂载且 USB 适配器已直通进容器。', 'No Bluetooth adapter detected; check that host BlueZ is running, D-Bus is mounted and the USB adapter is passed into the container.') }}</span>
     </p>
     <div v-else-if="selected" class="iface-meta">
       <span class="badge" :class="selected.powered ? 'success' : 'warning'">
         {{ selected.powered ? L('已上电', 'Powered') : L('未上电', 'Powered off') }}
       </span>
+      <span v-if="selected.location === 'internal'" class="badge warning">{{ L('宿主机内置', 'Onboard') }}</span>
+      <span v-else-if="selected.location === 'external'" class="badge success">{{ L('外置 USB', 'External USB') }}</span>
       <span v-if="selected.transport_mode" class="badge" :class="selected.transport_mode === 'dual' ? 'info' : 'neutral'">
         {{ transportModeLabel(selected.transport_mode) }}
       </span>
@@ -91,5 +122,12 @@ function onChange(e) {
       <span v-if="!selectedSupported" class="field-hint warn">{{ L(`当前适配器${mismatchSuffix()}，请切换兼容适配器`, `Selected adapter has ${mismatchSuffix()}; choose a compatible adapter`) }}</span>
       <span v-if="!selected.powered" class="field-hint warn">{{ L('适配器未上电（rfkill / bluetoothctl power on）', 'Adapter is powered off (rfkill / bluetoothctl power on)') }}</span>
     </div>
+    <p v-if="list.length && hiddenInternalCount" class="field-hint muted">
+      <AppIcon name="info" :size="12" />
+      <span>{{ L(`检测到 ${hiddenInternalCount} 个宿主机内置蓝牙未启用。`, `${hiddenInternalCount} onboard controller(s) hidden.`) }}</span>
+      <button class="button secondary tiny ml" type="button" :disabled="toggling" @click="enableInternal">
+        {{ toggling ? L('启用中...', 'Enabling...') : L('一键启用内置蓝牙', 'Enable onboard BT') }}
+      </button>
+    </p>
   </div>
 </template>

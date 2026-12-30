@@ -6,7 +6,7 @@ import { L } from '../i18n.js'
 import { toast, toastError } from '../toast.js'
 import {
   store, setLastScan, cacheInspect, defaultAdapterId, refreshAdapters,
-  copyText, setTarget,
+  copyText, setTarget, getAdapter, adapterSupports,
 } from '../store.js'
 import { useFocusTrap } from '../focusTrap.js'
 import {
@@ -96,11 +96,38 @@ const filtered = computed(() => {
   })
 })
 
-function pickDefaultAdapter() {
-  if (!adapter.value) adapter.value = defaultAdapterId()
+function applyRouteSelection() {
+  const qTransport = route.query.transport ? String(route.query.transport).toLowerCase() : ''
+  if (qTransport === 'both' || qTransport === 'bredr' || qTransport === 'le') {
+    transport.value = qTransport
+  }
+  const qAdapter = route.query.adapter ? String(route.query.adapter).toLowerCase() : ''
+  if (qAdapter) {
+    adapter.value = qAdapter
+    if (!qTransport) {
+      const ad = getAdapter(qAdapter)
+      if (ad && ad.transport_mode === 'ble-only') transport.value = 'le'
+      else if (ad && ad.transport_mode === 'bredr-only') transport.value = 'bredr'
+    }
+  }
 }
 
-watch(() => store.adapters, pickDefaultAdapter, { deep: true })
+function pickDefaultAdapter() {
+  const req = transport.value === 'both' ? 'dual' : transport.value
+  const current = getAdapter(adapter.value)
+  if (!adapter.value || (store.adapters.length > 0 && !current) || (current && !adapterSupports(current, req))) {
+    adapter.value = defaultAdapterId(req) || defaultAdapterId()
+  }
+}
+
+watch(() => store.adapters, () => {
+  applyRouteSelection()
+  pickDefaultAdapter()
+}, { deep: true })
+watch(() => [route.query.adapter, route.query.transport], () => {
+  applyRouteSelection()
+  pickDefaultAdapter()
+})
 
 async function scan() {
   if (!adapter.value) {
@@ -263,8 +290,10 @@ function onKeydown(e) {
 }
 
 onMounted(async () => {
+  applyRouteSelection()
   pickDefaultAdapter()
   await loadLatest()
+  applyRouteSelection()
   pickDefaultAdapter()
   document.addEventListener('keydown', onKeydown)
 })

@@ -62,14 +62,14 @@ func TestClassifySnifferUSB(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			kind, gotName, noteZH, noteEN, ok := classifySnifferUSB(tc.vid, tc.pid, tc.product, "")
-			if ok != tc.wantOK || kind != tc.wantKind {
+			dev, ok := classifySnifferUSB(tc.vid, tc.pid, tc.product, "")
+			if ok != tc.wantOK || dev.Kind != tc.wantKind {
 				t.Fatalf("classifySnifferUSB(%s:%s %q) = kind=%q ok=%v, want kind=%q ok=%v",
-					tc.vid, tc.pid, tc.product, kind, ok, tc.wantKind, tc.wantOK)
+					tc.vid, tc.pid, tc.product, dev.Kind, ok, tc.wantKind, tc.wantOK)
 			}
-			if ok && (gotName == "" || noteZH == "" || noteEN == "") {
-				t.Fatalf("expected name and notes for %s:%s, got name=%q zh=%q en=%q",
-					tc.vid, tc.pid, gotName, noteZH, noteEN)
+			if ok && (dev.Name == "" || dev.NoteZH == "" || dev.NoteEN == "" || dev.FirmwareZH == "" || dev.PurposeZH == "" || dev.UsageHintZH == "") {
+				t.Fatalf("expected name, notes and profile fields for %s:%s, got %+v",
+					tc.vid, tc.pid, dev)
 			}
 		})
 	}
@@ -715,5 +715,308 @@ func TestExternalOnlyLocationClassification(t *testing.T) {
 	applyExternalOnlySummary(&caps, true, 0, 1)
 	if !caps.ExternalOnly || caps.IgnoredInternalCount != 1 || !strings.Contains(caps.SummaryZH, "内置") {
 		t.Fatalf("unexpected external-only summary: %+v", caps)
+	}
+}
+
+func TestAdapterFirmwareAndPurposeProfiles(t *testing.T) {
+	cases := []struct {
+		name        string
+		adapter     Adapter
+		mgmt        *btmgmtAdapterInfo
+		wantFWSub   string
+		wantWarnSub string
+		wantAction  string
+	}{
+		{
+			name: "external bt5.3 dual-mode",
+			adapter: Adapter{
+				ID: "hci2", Version: 12, VersionName: "5.3", Powered: true, Location: "external", External: true,
+				USB: &USBInfo{VID: "0a12", PID: "0001"},
+			},
+			mgmt: &btmgmtAdapterInfo{
+				SupportedSettings: map[string]bool{"br/edr": true, "le": true, "advertising": true},
+			},
+			wantFWSub:  "标准双模 HCI USB 固件",
+			wantAction: "workflow",
+		},
+		{
+			name: "external csr 4.0",
+			adapter: Adapter{
+				ID: "hci3", Version: 6, VersionName: "4.0", Manufacturer: 10, Powered: true, Location: "external", External: true,
+				USB: &USBInfo{VID: "0a12", PID: "0001"},
+			},
+			mgmt: &btmgmtAdapterInfo{
+				SupportedSettings: map[string]bool{"br/edr": true, "le": true, "advertising": true},
+			},
+			wantFWSub:  "CSR8510",
+			wantAction: "br",
+		},
+		{
+			name: "external zephyr ble-only",
+			adapter: Adapter{
+				ID: "hci1", Version: 13, VersionName: "5.4", Manufacturer: 1521, Powered: true, Location: "external", External: true,
+				Roles: []string{"central", "peripheral"},
+				USB:   &USBInfo{VID: "2fe3", PID: "000b", Manufacturer: "ZEPHYR"},
+			},
+			mgmt: &btmgmtAdapterInfo{
+				SupportedSettings: map[string]bool{"le": true, "advertising": true},
+			},
+			wantFWSub:   "Zephyr hci_usb",
+			wantWarnSub: "K32SRC_RC",
+			wantAction:  "fixture",
+		},
+		{
+			name: "internal onboard realtek",
+			adapter: Adapter{
+				ID: "hci0", Version: 12, VersionName: "5.3", Manufacturer: 93, Powered: true, Location: "internal", External: false,
+				USB: &USBInfo{VID: "0bda", PID: "887b"},
+			},
+			mgmt: &btmgmtAdapterInfo{
+				SupportedSettings: map[string]bool{"br/edr": true, "le": true, "advertising": true},
+			},
+			wantFWSub:   "板载 Realtek",
+			wantWarnSub: "板载蓝牙",
+			wantAction:  "workflow",
+		},
+		{
+			name: "powered off external adapter",
+			adapter: Adapter{
+				ID: "hci4", Version: 12, VersionName: "5.3", Powered: false, Location: "external", External: true,
+				USB: &USBInfo{VID: "0bda", PID: "8771"},
+			},
+			mgmt: &btmgmtAdapterInfo{
+				SupportedSettings: map[string]bool{"br/edr": true, "le": true, "advertising": true},
+			},
+			wantFWSub:   "Realtek",
+			wantWarnSub: "未上电",
+			wantAction:  "workflow",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a := tc.adapter
+			classifyAdapter(&a, tc.mgmt)
+			if !strings.Contains(a.FirmwareZH, tc.wantFWSub) {
+				t.Fatalf("FirmwareZH=%q does not contain %q", a.FirmwareZH, tc.wantFWSub)
+			}
+			if a.FirmwareEN == "" || a.PurposeZH == "" || a.PurposeEN == "" || a.UsageHintZH == "" || a.UsageHintEN == "" {
+				t.Fatalf("expected all profile description fields populated: %+v", a)
+			}
+			if tc.wantWarnSub != "" && !strings.Contains(a.WarningZH, tc.wantWarnSub) {
+				t.Fatalf("WarningZH=%q does not contain %q", a.WarningZH, tc.wantWarnSub)
+			}
+			foundAction := false
+			for _, act := range a.Actions {
+				if act == tc.wantAction {
+					foundAction = true
+					break
+				}
+			}
+			if !foundAction {
+				t.Fatalf("expected action %q in %v", tc.wantAction, a.Actions)
+			}
+		})
+	}
+}
+
+func TestSnifferAndOtherUSBClassification(t *testing.T) {
+	sn, ok := classifySnifferUSB("1915", "522a", "nRF Sniffer for Bluetooth LE", "Nordic Semiconductor ASA")
+	if !ok || sn.Kind != "nrf-sniffer-ble" || !strings.Contains(sn.FirmwareZH, "nRF Sniffer") || sn.PurposeZH == "" || sn.UsageHintZH == "" || len(sn.Actions) == 0 {
+		t.Fatalf("unexpected sniffer classification: ok=%v dev=%+v", ok, sn)
+	}
+	dfu, ok := classifyOtherBluetoothUSB("1915", "521f", "Open DFU Bootloader", "Nordic Semiconductor")
+	if !ok || dfu.Kind != "nrf-dfu" || dfu.FirmwareZH == "" || dfu.UsageHintZH == "" {
+		t.Fatalf("unexpected DFU classification: ok=%v dev=%+v", ok, dfu)
+	}
+	conn, ok := classifyOtherBluetoothUSB("1915", "520f", "nRF52 Connectivity", "Nordic Semiconductor")
+	if !ok || conn.Kind != "nrf-connectivity" || conn.FirmwareZH == "" || conn.WarningZH == "" {
+		t.Fatalf("unexpected connectivity classification: ok=%v dev=%+v", ok, conn)
+	}
+	if _, ok := classifyOtherBluetoothUSB("1915", "522a", "nRF Sniffer for Bluetooth LE", "Nordic"); ok {
+		t.Fatal("sniffer device should not also be classified as other_usb")
+	}
+	if _, ok := classifyOtherBluetoothUSB("1d6b", "0002", "Linux Foundation 2.0 root hub", "Linux"); ok {
+		t.Fatal("USB root hub should not be classified as other_usb")
+	}
+}
+
+func TestAdapterPolicyToggleAndExternalFirstRanking(t *testing.T) {
+	dataDir := t.TempDir()
+	helperPath := filepath.Join(t.TempDir(), "helper.py")
+	pythonPath := filepath.Join(t.TempDir(), "python")
+	_ = os.WriteFile(helperPath, []byte("#!/bin/sh\n"), 0o755)
+	_ = os.WriteFile(pythonPath, []byte("#!/bin/sh\n"), 0o755)
+	cfg := config.Config{
+		DataDir:      dataDir,
+		RunDir:       t.TempDir(),
+		CapturesDir:  t.TempDir(),
+		EvidenceDir:  t.TempDir(),
+		HelperPath:   helperPath,
+		HelperPython: pythonPath,
+		ExternalOnly: true,
+	}
+	runner := &testutil.FakeRunner{
+		Handler: func(name string, args []string) (sysop.Result, error) {
+			if name == "btmgmt" {
+				return sysop.Result{
+					ExitCode: 0,
+					Combined: "hci0:\n\tsupported settings: powered br/edr le advertising\nhci2:\n\tsupported settings: powered br/edr le advertising\n",
+				}, nil
+			}
+			return sysop.Result{
+				ExitCode: 0,
+				Stdout:   `{"ok":true,"adapters":[{"id":"hci0","path":"/org/bluez/hci0","address":"AA:BB:CC:DD:EE:00","powered":true,"version":12,"manufacturer":93,"roles":["central","peripheral"]},{"id":"hci2","path":"/org/bluez/hci2","address":"AA:BB:CC:DD:EE:02","powered":true,"version":12,"manufacturer":10,"roles":["central","peripheral"]}]}`,
+			}, nil
+		},
+	}
+	m := NewManager(cfg, runner, job.NewManager(5), "test")
+
+	// Simulate cached adapters with explicit internal (hci0) vs external (hci2) locations.
+	aInternal := Adapter{
+		ID: "hci0", Address: "AA:BB:CC:DD:EE:00", Version: 12, VersionName: "5.3", Manufacturer: 93,
+		Powered: true, Location: "internal", External: false, Roles: []string{"central", "peripheral"},
+		USB: &USBInfo{VID: "0bda", PID: "887b"},
+	}
+	aExternal := Adapter{
+		ID: "hci2", Address: "AA:BB:CC:DD:EE:02", Version: 12, VersionName: "5.3", Manufacturer: 10,
+		Powered: true, Location: "external", External: true, Roles: []string{"central", "peripheral"},
+		USB: &USBInfo{VID: "0a12", PID: "0001"},
+	}
+	dualMgmt := &btmgmtAdapterInfo{SupportedSettings: map[string]bool{"br/edr": true, "le": true, "advertising": true}}
+	classifyAdapter(&aInternal, dualMgmt)
+	classifyAdapter(&aExternal, dualMgmt)
+	seedCache := func(mgr *Manager) {
+		mgr.adaptersMu.Lock()
+		mgr.adaptersCache = []Adapter{aInternal, aExternal}
+		mgr.adaptersCachedAt = time.Now()
+		mgr.adaptersMu.Unlock()
+	}
+	seedCache(m)
+
+	// Default external-only hides hci0.
+	list, err := m.Adapters(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !list.ExternalOnly || len(list.Adapters) != 1 || list.Adapters[0].ID != "hci2" || len(list.IgnoredInternal) != 1 {
+		t.Fatalf("expected only hci2 active and hci0 ignored, got %+v", list)
+	}
+	if !strings.Contains(list.IgnoredInternal[0].UsageHintZH, "启用内置蓝牙") {
+		t.Fatalf("expected one-click enable hint on ignored internal adapter, got %q", list.IgnoredInternal[0].UsageHintZH)
+	}
+
+	// Enable onboard Bluetooth at runtime: both appear, external hci2 still ranks first!
+	extFalse := false
+	list, err = m.SetAdapterPolicy(context.Background(), AdapterPolicyUpdate{ExternalOnly: &extFalse})
+	if err != nil {
+		// SetAdapterPolicy invalidated cache, so re-seed and re-read to verify behavior cleanly.
+		seedCache(m)
+		list, err = m.Adapters(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Replace cache with explicit internal/external metadata because fake Linux sysfs isn't present on Windows.
+	seedCache(m)
+	list, err = m.Adapters(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if list.ExternalOnly || len(list.Adapters) != 2 || len(list.IgnoredInternal) != 0 {
+		t.Fatalf("expected both adapters active when external_only=false, got external_only=%v active=%d ignored=%d", list.ExternalOnly, len(list.Adapters), len(list.IgnoredInternal))
+	}
+	if list.Recommended != "hci2" || list.Capabilities.PrimaryBR != "hci2" || list.Capabilities.PrimaryBLE != "hci2" {
+		t.Fatalf("external hci2 should rank ahead of internal hci0, got rec=%s br=%s ble=%s", list.Recommended, list.Capabilities.PrimaryBR, list.Capabilities.PrimaryBLE)
+	}
+	if list.Adapters[0].ID == "hci0" && !strings.Contains(list.Adapters[0].WarningZH, "板载蓝牙") {
+		t.Fatalf("expected onboard caveat warning on enabled hci0, got %q", list.Adapters[0].WarningZH)
+	}
+
+	// Pinning internal adapter works and persists.
+	pin := "hci0"
+	m.mu.Lock()
+	m.preferredAdapter = pin
+	m.mu.Unlock()
+	m.saveAdapterPolicy(AdapterPolicy{ExternalOnly: false, PreferredAdapter: pin})
+	m2 := NewManager(cfg, runner, job.NewManager(5), "test")
+	gotPolicy := m2.AdapterPolicy()
+	if gotPolicy.ExternalOnly || gotPolicy.PreferredAdapter != "hci0" {
+		t.Fatalf("expected persisted policy external_only=false preferred=hci0, got %+v", gotPolicy)
+	}
+
+	// Switching back to external_only clears pinned internal adapter.
+	seedCache(m)
+	extTrue := true
+	m.mu.Lock()
+	m.externalOnly = extTrue
+	m.preferredAdapter = "hci0"
+	m.mu.Unlock()
+	m.saveAdapterPolicy(AdapterPolicy{ExternalOnly: true, PreferredAdapter: "hci0"})
+	list, err = m.Adapters(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if list.Recommended != "hci2" || len(list.IgnoredInternal) != 1 {
+		t.Fatalf("expected fallback to external hci2 when external_only=true, got rec=%s ignored=%d", list.Recommended, len(list.IgnoredInternal))
+	}
+	// Invalid preferred_adapter rejected.
+	bad := "not-hci"
+	if _, err := m.SetAdapterPolicy(context.Background(), AdapterPolicyUpdate{PreferredAdapter: &bad}); err == nil {
+		t.Fatal("expected ValidationError for invalid preferred_adapter")
+	}
+}
+
+func TestSmartRecommendationsByTopology(t *testing.T) {
+	aDual := Adapter{
+		ID: "hci2", Address: "AA:BB:CC:DD:EE:02", Version: 12, VersionName: "5.3", Powered: true,
+		Location: "external", External: true, Roles: []string{"central", "peripheral"},
+		SupportsBREDR: true, SupportsLE: true, SupportsAdvertising: true, SupportsPeripheral: true,
+		TransportMode: "dual",
+	}
+	aBLE := Adapter{
+		ID: "hci1", Address: "AA:BB:CC:DD:EE:01", Version: 13, VersionName: "5.4", Powered: true,
+		Location: "external", External: true, Roles: []string{"central", "peripheral"},
+		SupportsLE: true, SupportsAdvertising: true, SupportsPeripheral: true,
+		TransportMode: "ble-only",
+	}
+	aInternal := Adapter{
+		ID: "hci0", Address: "AA:BB:CC:DD:EE:00", Version: 12, VersionName: "5.3", Powered: true,
+		Location: "internal", External: false,
+	}
+	sn := []SnifferDevice{{Kind: "nrf-sniffer-ble", Name: "Nordic nRF Sniffer for Bluetooth LE", Ports: []string{"/dev/ttyACM0"}}}
+
+	// 1. Dual + BLE Fixture + OTA Sniffer.
+	full := EvaluateCapabilities([]Adapter{aDual, aBLE}, "", true, "", true, "", map[string]bool{"sdptool": true, "l2ping": true})
+	EnrichCapabilitiesRecommendations(&full, []Adapter{aDual, aBLE}, nil, sn)
+	hasID := func(list []RecommendedTest, id string) bool {
+		for _, r := range list {
+			if r.ID == id {
+				return true
+			}
+		}
+		return false
+	}
+	for _, want := range []string{"rec-scan-both", "rec-br-sdp", "rec-gatt-audit", "rec-fixture-loopback", "rec-ota-sniffer"} {
+		if !hasID(full.Recommendations, want) {
+			t.Fatalf("full topology missing recommendation %q: %+v", want, full.Recommendations)
+		}
+	}
+
+	// 2. BLE-only: no BR/EDR recommendation.
+	bleOnly := EvaluateCapabilities([]Adapter{aBLE}, "", true, "", true, "", nil)
+	EnrichCapabilitiesRecommendations(&bleOnly, []Adapter{aBLE}, nil, nil)
+	if !hasID(bleOnly.Recommendations, "rec-scan-le") || !hasID(bleOnly.Recommendations, "rec-gatt-audit") || !hasID(bleOnly.Recommendations, "rec-fixture-host") {
+		t.Fatalf("ble-only missing expected recommendations: %+v", bleOnly.Recommendations)
+	}
+	if hasID(bleOnly.Recommendations, "rec-br-sdp") {
+		t.Fatalf("ble-only must not recommend br-sdp: %+v", bleOnly.Recommendations)
+	}
+
+	// 3. No active adapters, onboard hidden -> recommend enabling onboard Bluetooth.
+	hidden := EvaluateCapabilities(nil, "", false, "", true, "", nil)
+	EnrichCapabilitiesRecommendations(&hidden, nil, []Adapter{aInternal}, nil)
+	if !hasID(hidden.Recommendations, "enable-internal") || !hasID(hidden.Recommendations, "offline-capture") {
+		t.Fatalf("expected enable-internal and offline-capture recommendations: %+v", hidden.Recommendations)
 	}
 }

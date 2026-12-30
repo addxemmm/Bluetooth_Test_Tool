@@ -473,3 +473,33 @@ func TestSystemEndpoint(t *testing.T) {
 		t.Fatalf("expected helper available, got %+v", snap.Helper)
 	}
 }
+
+func TestAdapterPolicyAPI(t *testing.T) {
+	srv, _ := newTestServer(t, "")
+	h := srv.Handler()
+
+	// Invalid preferred_adapter rejected with 400.
+	rec := doJSON(t, h, "POST", "/api/v1/adapters/policy", map[string]any{"preferred_adapter": "bad"}, nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid preferred_adapter, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Valid policy update returns updated AdapterList with external_only reflected.
+	rec = doJSON(t, h, "POST", "/api/v1/adapters/policy", map[string]any{"external_only": false}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for adapter policy update, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		ExternalOnly bool `json:"external_only"`
+		Capabilities struct {
+			Recommendations []bluetooth.RecommendedTest `json:"recommendations"`
+		} `json:"capabilities"`
+	}
+	decodeBody(t, rec, &body)
+	if body.ExternalOnly {
+		t.Fatalf("expected external_only=false in response, got true")
+	}
+	if len(body.Capabilities.Recommendations) == 0 {
+		t.Fatalf("expected smart recommendations in policy response")
+	}
+}

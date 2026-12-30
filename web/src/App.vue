@@ -29,12 +29,30 @@ const navGroups = computed(() => {
 const pageTitle = computed(() => (route.meta && route.meta.title ? tr(route.meta.title) : ''))
 
 const adapterPill = computed(() => {
-  const rec = getAdapter(store.recommendedAdapter) || (store.adapters || [])[0] || null
-  if (!rec) return { active: false, label: L('无可用适配器', 'No adapter') }
+  const adapters = store.adapters || []
+  const sniffers = store.sniffers || []
+  const otherUsb = store.otherUsb || []
+  const rec = getAdapter(store.recommendedAdapter) || adapters[0] || null
+  if (!rec && sniffers.length === 0 && otherUsb.length === 0) {
+    return { active: false, label: L('无可用硬件', 'No hardware') }
+  }
+  if (!rec) {
+    const parts = []
+    if (sniffers.length) parts.push(`${sniffers.length} Sniffer`)
+    if (otherUsb.length) parts.push(`${otherUsb.length} USB`)
+    return { active: sniffers.length > 0, label: parts.join(' + ') }
+  }
   const name = rec.alias || rec.name || ''
+  let label = `${rec.id}${name ? ' · ' + name : ''}`
+  if (sniffers.length > 0 || otherUsb.length > 0) {
+    const extra = [`${adapters.length} HCI`]
+    if (sniffers.length) extra.push(`${sniffers.length} Sniffer`)
+    if (otherUsb.length) extra.push(`${otherUsb.length} ${L('待刷', 'DFU')}`)
+    label = `${rec.id} · ${extra.join(' + ')}`
+  }
   return {
     active: Boolean(rec.powered) && !rec.busy_by,
-    label: `${rec.id}${name ? ' · ' + name : ''}`,
+    label,
   }
 })
 

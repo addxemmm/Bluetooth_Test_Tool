@@ -130,6 +130,15 @@ type Adapter struct {
 	SupportsPeripheral  bool       `json:"supports_peripheral"`
 	TransportMode       string     `json:"transport_mode"`
 	DetectedRole        string     `json:"detected_role"`
+	FirmwareZH          string     `json:"firmware_zh,omitempty"`
+	FirmwareEN          string     `json:"firmware_en,omitempty"`
+	PurposeZH           string     `json:"purpose_zh,omitempty"`
+	PurposeEN           string     `json:"purpose_en,omitempty"`
+	UsageHintZH         string     `json:"usage_hint_zh,omitempty"`
+	UsageHintEN         string     `json:"usage_hint_en,omitempty"`
+	WarningZH           string     `json:"warning_zh,omitempty"`
+	WarningEN           string     `json:"warning_en,omitempty"`
+	Actions             []string   `json:"actions,omitempty"`
 	SupportedSettings   []string   `json:"supported_settings,omitempty"`
 	CurrentSettings     []string   `json:"current_settings,omitempty"`
 	BusyBy              *LeaseInfo `json:"busy_by"`
@@ -149,6 +158,35 @@ type SnifferDevice struct {
 	Ports        []string `json:"ports"`
 	NoteZH       string   `json:"note_zh"`
 	NoteEN       string   `json:"note_en"`
+	FirmwareZH   string   `json:"firmware_zh,omitempty"`
+	FirmwareEN   string   `json:"firmware_en,omitempty"`
+	PurposeZH    string   `json:"purpose_zh,omitempty"`
+	PurposeEN    string   `json:"purpose_en,omitempty"`
+	UsageHintZH  string   `json:"usage_hint_zh,omitempty"`
+	UsageHintEN  string   `json:"usage_hint_en,omitempty"`
+	Actions      []string `json:"actions,omitempty"`
+}
+
+// OtherUSBDevice describes a non-HCI Bluetooth USB dongle (such as Nordic DFU
+// bootloader or Connectivity serial firmware) that needs reflashing to appear
+// as a BlueZ hciN adapter or OTA sniffer.
+type OtherUSBDevice struct {
+	Kind         string   `json:"kind"` // nrf-dfu | nrf-connectivity
+	Name         string   `json:"name"`
+	VID          string   `json:"vid"`
+	PID          string   `json:"pid"`
+	Product      string   `json:"product,omitempty"`
+	Manufacturer string   `json:"manufacturer,omitempty"`
+	Serial       string   `json:"serial,omitempty"`
+	Ports        []string `json:"ports"`
+	FirmwareZH   string   `json:"firmware_zh"`
+	FirmwareEN   string   `json:"firmware_en"`
+	PurposeZH    string   `json:"purpose_zh"`
+	PurposeEN    string   `json:"purpose_en"`
+	UsageHintZH  string   `json:"usage_hint_zh"`
+	UsageHintEN  string   `json:"usage_hint_en"`
+	WarningZH    string   `json:"warning_zh,omitempty"`
+	WarningEN    string   `json:"warning_en,omitempty"`
 }
 
 // FeatureCapability describes whether one UI/API capability is usable with the
@@ -170,6 +208,40 @@ type FeatureCapability struct {
 	RecommendedAdapter string   `json:"recommended_adapter,omitempty"`
 }
 
+// AdapterPolicy controls runtime adapter selection preferences.
+type AdapterPolicy struct {
+	ExternalOnly     bool   `json:"external_only"`
+	PreferredAdapter string `json:"preferred_adapter,omitempty"`
+}
+
+// AdapterPolicyUpdate is the request body of POST /adapters/policy.
+type AdapterPolicyUpdate struct {
+	ExternalOnly     *bool   `json:"external_only,omitempty"`
+	PreferredAdapter *string `json:"preferred_adapter,omitempty"`
+}
+
+// RecommendedTest is a hardware-aware recommended workflow/test entry.
+type RecommendedTest struct {
+	ID               string `json:"id"`
+	Priority         int    `json:"priority"`
+	TitleZH          string `json:"title_zh"`
+	TitleEN          string `json:"title_en"`
+	ReasonZH         string `json:"reason_zh"`
+	ReasonEN         string `json:"reason_en"`
+	Category         string `json:"category"`
+	CategoryZH       string `json:"category_zh"`
+	CategoryEN       string `json:"category_en"`
+	IsDoS            bool   `json:"is_dos"`
+	Route            string `json:"route"`
+	Case             string `json:"case,omitempty"`
+	Transport        string `json:"transport,omitempty"`
+	Adapter          string `json:"adapter,omitempty"`
+	SecondaryAdapter string `json:"secondary_adapter,omitempty"`
+	SnifferPort      string `json:"sniffer_port,omitempty"`
+	ActionLabelZH    string `json:"action_label_zh"`
+	ActionLabelEN    string `json:"action_label_en"`
+}
+
 // CapabilitiesSummary aggregates detected hardware topology and per-feature
 // availability for active UI gating and API discovery.
 type CapabilitiesSummary struct {
@@ -185,7 +257,10 @@ type CapabilitiesSummary struct {
 	BREDRCount           int                          `json:"bredr_count"`
 	LECount              int                          `json:"le_count"`
 	BLEOnlyCount         int                          `json:"ble_only_count"`
+	SnifferCount         int                          `json:"sniffer_count"`
+	OtherUSBCount        int                          `json:"other_usb_count"`
 	Features             map[string]FeatureCapability `json:"features"`
+	Recommendations      []RecommendedTest            `json:"recommendations"`
 }
 
 // Device describes a discovered or known Bluetooth device.

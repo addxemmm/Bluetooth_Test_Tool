@@ -163,6 +163,219 @@ func classifyAdapter(a *Adapter, mgmt *btmgmtAdapterInfo) {
 	default:
 		a.DetectedRole = "unknown"
 	}
+
+	describeAdapterProfile(a, false)
+}
+
+func adapterVersionLabel(a *Adapter) (zh, en string) {
+	v := strings.TrimSpace(a.VersionName)
+	if v == "" && a.Version > 0 {
+		v = hciVersionName(a.Version)
+	}
+	if v == "" {
+		return "未知版本", "unknown"
+	}
+	return v, v
+}
+
+func adapterVendorLabel(vid string, manuf int) string {
+	switch strings.ToLower(strings.TrimSpace(vid)) {
+	case "0bda":
+		return "Realtek"
+	case "8087":
+		return "Intel"
+	case "0a5c":
+		return "Broadcom"
+	case "0a12":
+		return "CSR"
+	case "2fe3":
+		return "Zephyr"
+	case "1915":
+		return "Nordic"
+	}
+	switch manuf {
+	case 93:
+		return "Realtek"
+	case 2:
+		return "Intel"
+	case 15:
+		return "Broadcom"
+	case 10:
+		return "CSR"
+	case 76:
+		return "Nordic"
+	case 1521:
+		return "Zephyr"
+	}
+	return ""
+}
+
+// describeAdapterProfile infers human-readable firmware identification, device
+// purpose, usage guidance, caveats and suggested UI action keys for an adapter.
+// When ignored is true, an onboard controller is described as excluded under
+// external-only mode; when false, it is described as an active selectable card.
+func describeAdapterProfile(a *Adapter, ignored bool) {
+	if a == nil {
+		return
+	}
+	vid, pid := "", ""
+	if a.USB != nil {
+		vid = strings.ToLower(strings.TrimSpace(a.USB.VID))
+		pid = strings.ToLower(strings.TrimSpace(a.USB.PID))
+	}
+	verZH, verEN := adapterVersionLabel(a)
+	vendor := adapterVendorLabel(vid, a.Manufacturer)
+
+	a.WarningZH = ""
+	a.WarningEN = ""
+
+	switch {
+	case a.Location == "internal" && ignored:
+		if vendor != "" {
+			a.FirmwareZH = fmt.Sprintf("板载 %s 标准双模 HCI 固件（BT %s）", vendor, verZH)
+			a.FirmwareEN = fmt.Sprintf("Onboard %s standard HCI firmware (BT %s)", vendor, verEN)
+		} else {
+			a.FirmwareZH = fmt.Sprintf("宿主机内置蓝牙 HCI 固件（BT %s）", verZH)
+			a.FirmwareEN = fmt.Sprintf("Host onboard Bluetooth HCI firmware (BT %s)", verEN)
+		}
+		a.PurposeZH = "宿主机自带内置蓝牙控制器；系统默认开启「仅外置 USB Dongle 模式」，自动避开此内置卡。"
+		a.PurposeEN = "Host onboard Bluetooth controller; automatically excluded under external USB-only mode."
+		a.UsageHintZH = "点击「启用内置蓝牙」即可立即纳入选择，无需重启容器；也可通过 BT_EXTERNAL_ONLY=false 默认启用。"
+		a.UsageHintEN = "Click \"Enable onboard Bluetooth\" to make it selectable immediately without restarting; or set BT_EXTERNAL_ONLY=false by default."
+		a.Actions = []string{"ignored"}
+		return
+
+	case a.Location == "internal" && !ignored:
+		if vendor != "" {
+			a.FirmwareZH = fmt.Sprintf("板载 %s 标准 HCI 固件（BT %s）", vendor, verZH)
+			a.FirmwareEN = fmt.Sprintf("Onboard %s standard HCI firmware (BT %s)", vendor, verEN)
+		} else {
+			a.FirmwareZH = fmt.Sprintf("宿主机内置蓝牙 HCI 固件（BT %s）", verZH)
+			a.FirmwareEN = fmt.Sprintf("Host onboard Bluetooth HCI firmware (BT %s)", verEN)
+		}
+		switch a.TransportMode {
+		case "dual":
+			a.PurposeZH = "宿主机内置双模蓝牙卡（已启用）：可执行扫描、SDP/GATT 识别、BR/EDR 与 BLE 测试；若同时插入外置 USB Dongle，系统仍优先推荐外置卡，可将本卡作为备用或第二张卡灵活选用。"
+			a.PurposeEN = "Host onboard dual-mode adapter (enabled): runs scan, SDP/GATT inspection, BR/EDR and BLE tests. External USB dongles remain prioritized when attached; use this card as a backup or secondary adapter."
+			a.Actions = []string{"workflow", "scan", "br", "ble"}
+		case "ble-only":
+			a.PurposeZH = "宿主机内置纯 BLE 蓝牙卡（已启用）：可执行 BLE 扫描、GATT 识别/测试与 Fixture 外设（如支持广播）；不支持 BR/EDR 经典蓝牙。"
+			a.PurposeEN = "Host onboard BLE-only adapter (enabled): runs BLE scan, GATT inspection/tests and Fixture peripheral (if advertising supported); BR/EDR is not supported."
+			if a.SupportsPeripheral {
+				a.Actions = []string{"ble", "fixture", "scan"}
+			} else {
+				a.Actions = []string{"ble", "scan"}
+			}
+		case "bredr-only":
+			a.PurposeZH = "宿主机内置纯 BR/EDR 蓝牙卡（已启用）：可执行经典蓝牙扫描、SDP/L2CAP 测试与 l2ping；不支持 BLE。"
+			a.PurposeEN = "Host onboard BR/EDR-only adapter (enabled): runs classic scan, SDP/L2CAP tests and l2ping; BLE is not supported."
+			a.Actions = []string{"br", "scan"}
+		default:
+			a.PurposeZH = "宿主机内置蓝牙卡（已启用）：传输能力待确认，请先上电并检查 btmgmt info。"
+			a.PurposeEN = "Host onboard Bluetooth adapter (enabled): transport capabilities pending; power on and inspect btmgmt info."
+			a.Actions = []string{"scan"}
+		}
+		a.UsageHintZH = "怎么用：可在扫描或任意测试页的适配器下拉框直接选择此卡执行，或与外置 USB Dongle 配合做双卡分担 / Fixture 闭环。"
+		a.UsageHintEN = "How to use: select this card directly from the adapter dropdown on any page, or pair it with an external USB dongle for dual-adapter / Fixture loopback."
+		a.WarningZH = "提示：此卡为宿主机板载蓝牙，高频压测或启动 Fixture 时可能短暂影响宿主机自身已配对的蓝牙外设（耳机/键鼠）。"
+		a.WarningEN = "Note: this is the host onboard adapter; heavy stress tests or Fixture hosting may briefly affect Bluetooth peripherals paired to the host."
+
+	case isZephyrBLEOnly(a):
+		a.FirmwareZH = fmt.Sprintf("Zephyr hci_usb 固件（纯 BLE 控制器，BT %s）", verZH)
+		a.FirmwareEN = fmt.Sprintf("Zephyr hci_usb firmware (BLE-only controller, BT %s)", verEN)
+		a.PurposeZH = "BLE 专用控制器 / 内置 BLE Fixture 靶机卡：专职承载「BLE Fixture 模式」提供固定 GATT 外设供双模主卡做闭环测试，也可单独执行 BLE 扫描与 GATT 测试；不支持 BR/EDR 经典蓝牙。"
+		a.PurposeEN = "Dedicated BLE controller / built-in BLE Fixture host: hosts the built-in BLE Fixture peripheral for loopback testing with your primary dongle, or runs BLE-only scans and GATT tests; BR/EDR is not supported."
+		a.UsageHintZH = "怎么用：进入「BLE Fixture 模式」选择此卡启动靶机，再使用双模主测卡执行 ble-read / ble-write / ble-write-command 闭环压测；或直接作为 BLE 扫描/测试卡使用。"
+		a.UsageHintEN = "How to use: open BLE Fixture Mode to host the fixture on this adapter, then run ble-read / ble-write / ble-write-command from your dual-mode primary adapter."
+		a.WarningZH = "第三方 nRF52840（红板）若未焊接外部 32.768 kHz 晶振，启动 Fixture 后对端可能收到 0 条广播；此时需改刷启用 CONFIG_CLOCK_CONTROL_NRF_K32SRC_RC=y 的 Zephyr hci_usb 固件。"
+		a.WarningEN = "If a 3rd-party nRF52840 (red board) lacks an external 32.768 kHz crystal, peers may receive 0 advertisements; reflash Zephyr hci_usb with CONFIG_CLOCK_CONTROL_NRF_K32SRC_RC=y."
+		if a.SupportsPeripheral {
+			a.Actions = []string{"fixture", "ble", "scan"}
+		} else {
+			a.Actions = []string{"ble", "scan"}
+		}
+
+	case a.TransportMode == "dual" && a.Version >= 9:
+		switch {
+		case vid == "0a12" && pid == "0001":
+			a.FirmwareZH = fmt.Sprintf("标准双模 HCI USB 固件（BT %s，通用 0a12:0001 双模方案）", verZH)
+			a.FirmwareEN = fmt.Sprintf("Standard dual-mode HCI USB firmware (BT %s, generic 0a12:0001)", verEN)
+		case vid == "0bda":
+			a.FirmwareZH = fmt.Sprintf("Realtek 标准双模 HCI USB 固件（BT %s）", verZH)
+			a.FirmwareEN = fmt.Sprintf("Realtek dual-mode HCI USB firmware (BT %s)", verEN)
+		case vid == "8087":
+			a.FirmwareZH = fmt.Sprintf("Intel 标准双模 HCI USB 固件（BT %s）", verZH)
+			a.FirmwareEN = fmt.Sprintf("Intel dual-mode HCI USB firmware (BT %s)", verEN)
+		case vid == "0a5c":
+			a.FirmwareZH = fmt.Sprintf("Broadcom 标准双模 HCI USB 固件（BT %s）", verZH)
+			a.FirmwareEN = fmt.Sprintf("Broadcom dual-mode HCI USB firmware (BT %s)", verEN)
+		default:
+			a.FirmwareZH = fmt.Sprintf("标准双模 HCI USB 固件（BT %s）", verZH)
+			a.FirmwareEN = fmt.Sprintf("Standard dual-mode HCI USB firmware (BT %s)", verEN)
+		}
+		a.PurposeZH = "全能主力测试卡（BR/EDR + BLE 双模）：负责设备双模扫描、SDP/GATT 识别、全部经典蓝牙与 BLE 主动安全测试，并支持 btmon HCI 抓包取证。"
+		a.PurposeEN = "Primary dual-mode test adapter (BR/EDR + BLE): runs dual-mode discovery, SDP/GATT inspection, all classic BR/EDR and BLE tests, and btmon HCI evidence capture."
+		a.UsageHintZH = "怎么用：作为默认主测卡进入「测试流程」或「扫描与识别」发现目标后，直接执行 BR/EDR（SDP/L2CAP/l2ping）与 BLE（GATT 读写/审计/Fixture 闭环压测）。"
+		a.UsageHintEN = "How to use: use as default primary adapter in Test Workflow or Scan & Inspect, then run BR/EDR and BLE test suites."
+		a.Actions = []string{"workflow", "scan", "br", "ble"}
+
+	case a.TransportMode == "dual" && a.Version < 9:
+		if vid == "0a12" || a.Manufacturer == 10 {
+			a.FirmwareZH = fmt.Sprintf("CSR8510 标准双模 HCI USB 固件（BT %s，经典蓝牙 4.0）", verZH)
+			a.FirmwareEN = fmt.Sprintf("CSR8510 standard HCI USB firmware (BT %s, Classic 4.0)", verEN)
+		} else {
+			a.FirmwareZH = fmt.Sprintf("标准双模 HCI USB 固件（BT %s）", verZH)
+			a.FirmwareEN = fmt.Sprintf("Standard dual-mode HCI USB firmware (BT %s)", verEN)
+		}
+		a.PurposeZH = "经典蓝牙（BR/EDR）主力/副卡（兼容基础 BLE 4.0）：擅长 BR/EDR 扫描、SDP 枚举/压测、L2CAP 生命周期与 l2ping；BLE 5.x 新特性受限于 BT 4.0 硬件规范。"
+		a.PurposeEN = "Classic BR/EDR workhorse / secondary adapter (basic BLE 4.0): ideal for BR/EDR scan, SDP load, L2CAP lifecycle and l2ping; BLE 5.x features are limited by BT 4.0."
+		a.UsageHintZH = "怎么用：在「BR/EDR 经典蓝牙测试」中作为主卡或副卡执行 SDP / L2CAP / l2ping，也可与 BT 5.x 主卡并行分担测试任务。"
+		a.UsageHintEN = "How to use: run SDP, L2CAP and l2ping in BR/EDR Tests or split workloads alongside a BT 5.x dual-mode dongle."
+		a.Actions = []string{"br", "scan", "ble"}
+
+	case a.TransportMode == "ble-only":
+		a.FirmwareZH = fmt.Sprintf("纯 BLE HCI USB 固件（BT %s）", verZH)
+		a.FirmwareEN = fmt.Sprintf("BLE-only HCI USB firmware (BT %s)", verEN)
+		a.PurposeZH = "仅支持低功耗蓝牙（BLE）的外部控制器：可用于 BLE 扫描、GATT 识别/读写/审计与 Fixture 外设（如支持广播），不支持 BR/EDR 经典蓝牙。"
+		a.PurposeEN = "External BLE-only controller: usable for BLE scan, GATT inspection/read/write/audit and Fixture peripheral (if advertising supported); BR/EDR is not supported."
+		a.UsageHintZH = "怎么用：进入「BLE 低功耗蓝牙测试」或「BLE Fixture 模式」选用此卡。"
+		a.UsageHintEN = "How to use: select this adapter in BLE Tests or BLE Fixture Mode."
+		if a.SupportsPeripheral {
+			a.Actions = []string{"ble", "fixture", "scan"}
+		} else {
+			a.Actions = []string{"ble", "scan"}
+		}
+
+	case a.TransportMode == "bredr-only":
+		a.FirmwareZH = fmt.Sprintf("仅 BR/EDR 经典蓝牙 HCI 固件（BT %s）", verZH)
+		a.FirmwareEN = fmt.Sprintf("BR/EDR-only classic Bluetooth HCI firmware (BT %s)", verEN)
+		a.PurposeZH = "仅支持经典蓝牙（BR/EDR）的外部控制器：可用于经典蓝牙扫描、SDP 枚举/压测、L2CAP 信道测试与 l2ping，不支持 BLE。"
+		a.PurposeEN = "External BR/EDR-only controller: usable for classic scan, SDP enumeration/load, L2CAP lifecycle and l2ping; BLE is not supported."
+		a.UsageHintZH = "怎么用：进入「BR/EDR 经典蓝牙测试」选用此卡。"
+		a.UsageHintEN = "How to use: select this adapter in BR/EDR Tests."
+		a.Actions = []string{"br", "scan"}
+
+	default:
+		a.FirmwareZH = fmt.Sprintf("未知 HCI 固件（BT %s）", verZH)
+		a.FirmwareEN = fmt.Sprintf("Unknown HCI firmware (BT %s)", verEN)
+		a.PurposeZH = "已枚举为 hciN 控制器，但传输能力尚未识别完整；请先上电并检查 btmgmt info。"
+		a.PurposeEN = "Enumerated as an hciN controller, but transport capabilities are incomplete; power it on and inspect btmgmt info."
+		a.UsageHintZH = "怎么用：先前往「系统与工具链」核对适配器状态，再尝试在「扫描与识别」中验证。"
+		a.UsageHintEN = "How to use: check adapter status in System & Toolchain, then verify in Scan & Inspect."
+		a.Actions = []string{"scan"}
+	}
+
+	if !a.Powered {
+		powerWarnZH := "适配器当前未上电（Powered=false），请先在宿主机执行 bluetoothctl power on 或 rfkill unblock bluetooth。"
+		powerWarnEN := "Adapter is currently powered off (Powered=false); run bluetoothctl power on or rfkill unblock bluetooth on the host."
+		if a.WarningZH != "" {
+			a.WarningZH = powerWarnZH + " " + a.WarningZH
+			a.WarningEN = powerWarnEN + " " + a.WarningEN
+		} else {
+			a.WarningZH = powerWarnZH
+			a.WarningEN = powerWarnEN
+		}
+	}
 }
 
 func firstMatching(adapters []Adapter, fn func(Adapter) bool) string {
@@ -250,11 +463,21 @@ func EvaluateCapabilities(
 		}
 	}
 
-	// Pick FixtureHost first: strongly prefer a dedicated BLE-only peripheral
-	// (e.g., nRF52840 Zephyr hci_usb) so dual-mode dongles stay free for testing.
+	// Pick FixtureHost first: strongly prefer an external dedicated BLE-only
+	// peripheral (e.g., nRF52840 Zephyr hci_usb) so dual-mode dongles stay free.
 	fixtureHost := firstMatching(adapters, func(a Adapter) bool {
-		return a.TransportMode == "ble-only" && a.SupportsPeripheral && a.Powered && a.BusyBy == nil
+		return a.External && a.TransportMode == "ble-only" && a.SupportsPeripheral && a.Powered && a.BusyBy == nil
 	})
+	if fixtureHost == "" {
+		fixtureHost = firstMatching(adapters, func(a Adapter) bool {
+			return a.TransportMode == "ble-only" && a.SupportsPeripheral && a.Powered && a.BusyBy == nil
+		})
+	}
+	if fixtureHost == "" {
+		fixtureHost = firstMatching(adapters, func(a Adapter) bool {
+			return a.External && a.TransportMode == "ble-only" && a.SupportsPeripheral && a.Powered
+		})
+	}
 	if fixtureHost == "" {
 		fixtureHost = firstMatching(adapters, func(a Adapter) bool {
 			return a.TransportMode == "ble-only" && a.SupportsPeripheral && a.Powered
@@ -266,13 +489,35 @@ func EvaluateCapabilities(
 		})
 	}
 	if fixtureHost == "" && len(periphIDs) >= 2 {
-		// Avoid stealing the configured default adapter when another peripheral exists.
+		// No dedicated BLE-only controller: reserve the primary external dual-mode
+		// dongle for active testing, preferring an onboard/secondary card as FixtureHost.
+		primaryCandidate := configured
+		if primaryCandidate == "" {
+			primaryCandidate = firstMatching(adapters, func(a Adapter) bool {
+				return a.External && a.TransportMode == "dual" && a.Version >= 9 && a.Powered && a.BusyBy == nil
+			})
+		}
+		if primaryCandidate == "" {
+			primaryCandidate = firstMatching(adapters, func(a Adapter) bool {
+				return a.External && a.TransportMode == "dual" && a.Powered && a.BusyBy == nil
+			})
+		}
+		if primaryCandidate == "" {
+			primaryCandidate = firstMatching(adapters, func(a Adapter) bool {
+				return a.External && a.SupportsLE && a.Powered && a.BusyBy == nil
+			})
+		}
 		fixtureHost = firstMatching(adapters, func(a Adapter) bool {
-			return a.SupportsPeripheral && a.ID != configured && a.Powered && a.BusyBy == nil
+			return !a.External && a.SupportsPeripheral && a.ID != primaryCandidate && a.Powered && a.BusyBy == nil
 		})
 		if fixtureHost == "" {
 			fixtureHost = firstMatching(adapters, func(a Adapter) bool {
-				return a.SupportsPeripheral && a.ID != configured
+				return a.SupportsPeripheral && a.ID != primaryCandidate && a.Powered && a.BusyBy == nil
+			})
+		}
+		if fixtureHost == "" {
+			fixtureHost = firstMatching(adapters, func(a Adapter) bool {
+				return a.SupportsPeripheral && a.ID != primaryCandidate
 			})
 		}
 	}
@@ -282,11 +527,17 @@ func EvaluateCapabilities(
 	summary.FixtureHost = fixtureHost
 
 	// Pick PrimaryBLE: prefer configured default if LE-capable; else free powered
-	// BT 5.0+ dual-mode excluding FixtureHost; else any LE adapter excluding FixtureHost.
+	// external BT 5.0+ dual-mode excluding FixtureHost; then any external LE;
+	// then internal equivalents.
 	primaryBLE := ""
 	if configured != "" {
 		primaryBLE = firstMatching(adapters, func(a Adapter) bool {
 			return a.ID == configured && a.SupportsLE
+		})
+	}
+	if primaryBLE == "" {
+		primaryBLE = firstMatching(adapters, func(a Adapter) bool {
+			return a.External && a.TransportMode == "dual" && a.Version >= 9 && a.ID != fixtureHost && a.Powered && a.BusyBy == nil
 		})
 	}
 	if primaryBLE == "" {
@@ -296,7 +547,17 @@ func EvaluateCapabilities(
 	}
 	if primaryBLE == "" {
 		primaryBLE = firstMatching(adapters, func(a Adapter) bool {
+			return a.External && a.SupportsLE && a.ID != fixtureHost && a.Powered && a.BusyBy == nil
+		})
+	}
+	if primaryBLE == "" {
+		primaryBLE = firstMatching(adapters, func(a Adapter) bool {
 			return a.SupportsLE && a.ID != fixtureHost && a.Powered && a.BusyBy == nil
+		})
+	}
+	if primaryBLE == "" {
+		primaryBLE = firstMatching(adapters, func(a Adapter) bool {
+			return a.External && a.SupportsLE && a.ID != fixtureHost && a.Powered
 		})
 	}
 	if primaryBLE == "" {
@@ -310,7 +571,8 @@ func EvaluateCapabilities(
 	summary.PrimaryBLE = primaryBLE
 
 	// Pick PrimaryBR: prefer configured default if BR/EDR-capable; else free powered
-	// BT 5.0+ dual-mode, else any powered BR/EDR adapter (e.g., CSR 4.0).
+	// external BT 5.0+ dual-mode, then internal BT 5.0+ dual-mode, then any external
+	// BR/EDR adapter, then any BR/EDR adapter.
 	primaryBR := ""
 	if configured != "" {
 		primaryBR = firstMatching(adapters, func(a Adapter) bool {
@@ -319,7 +581,17 @@ func EvaluateCapabilities(
 	}
 	if primaryBR == "" {
 		primaryBR = firstMatching(adapters, func(a Adapter) bool {
+			return a.External && a.TransportMode == "dual" && a.Version >= 9 && a.Powered && a.BusyBy == nil
+		})
+	}
+	if primaryBR == "" {
+		primaryBR = firstMatching(adapters, func(a Adapter) bool {
 			return a.TransportMode == "dual" && a.Version >= 9 && a.Powered && a.BusyBy == nil
+		})
+	}
+	if primaryBR == "" {
+		primaryBR = firstMatching(adapters, func(a Adapter) bool {
+			return a.External && a.SupportsBREDR && a.Powered && a.BusyBy == nil
 		})
 	}
 	if primaryBR == "" {
@@ -629,6 +901,252 @@ func EvaluateCapabilities(
 		addFeature(fc)
 	}
 	return summary
+}
+
+// EnrichCapabilitiesRecommendations computes a prioritized list of smart test
+// recommendations tailored to the currently active/ignored adapters and sniffers.
+func EnrichCapabilitiesRecommendations(caps *CapabilitiesSummary, adapters, ignoredInternal []Adapter, sniffers []SnifferDevice) {
+	if caps == nil {
+		return
+	}
+	recs := []RecommendedTest{}
+	priority := 1
+
+	add := func(r RecommendedTest) {
+		r.Priority = priority
+		priority++
+		recs = append(recs, r)
+	}
+
+	if len(adapters) == 0 {
+		if len(ignoredInternal) > 0 {
+			ig := ignoredInternal[0]
+			add(RecommendedTest{
+				ID:            "enable-internal",
+				TitleZH:       "启用本机内置蓝牙卡立即开始测试",
+				TitleEN:       "Enable onboard Bluetooth to start testing",
+				ReasonZH:      fmt.Sprintf("当前未接入外置 USB Dongle，但检测到 %d 个宿主机内置蓝牙控制器（如 %s）；无需重启容器，点击即可启用并开放全部对应功能。", len(ignoredInternal), ig.ID),
+				ReasonEN:      fmt.Sprintf("No external USB dongle detected, but %d host onboard controller(s) found (e.g. %s); enable with one click without restarting.", len(ignoredInternal), ig.ID),
+				Category:      "hardware",
+				CategoryZH:    "硬件策略（一键启用）",
+				CategoryEN:    "Hardware Policy",
+				IsDoS:         false,
+				Route:         "/",
+				Adapter:       ig.ID,
+				ActionLabelZH: "一键启用内置蓝牙",
+				ActionLabelEN: "Enable onboard BT",
+			})
+		} else {
+			add(RecommendedTest{
+				ID:            "hardware-setup",
+				TitleZH:       "接入外置 USB 蓝牙适配器",
+				TitleEN:       "Attach an external USB Bluetooth adapter",
+				ReasonZH:      "未检测到任何可用蓝牙控制器；请参考硬件选型与直通指南接入 1 块 BT 5.x 双模卡或 nRF52840。",
+				ReasonEN:      "No Bluetooth controller detected; follow the hardware guide to attach a BT 5.x dual-mode dongle or nRF52840.",
+				Category:      "hardware",
+				CategoryZH:    "硬件准备",
+				CategoryEN:    "Hardware Setup",
+				IsDoS:         false,
+				Route:         "/hardware",
+				ActionLabelZH: "查看硬件指南",
+				ActionLabelEN: "Hardware guide",
+			})
+		}
+		add(RecommendedTest{
+			ID:            "offline-capture",
+			TitleZH:       "离线分析 .btsnoop HCI 抓包",
+			TitleEN:       "Analyze .btsnoop HCI captures offline",
+			ReasonZH:      "即使没有可用蓝牙适配器，仍可直接上传历史 .btsnoop 文件或查看证据报告。",
+			ReasonEN:      "Even without an active controller, you can upload historical .btsnoop captures and inspect saved evidence.",
+			Category:      "capture",
+			CategoryZH:    "辅助取证（非 DoS）",
+			CategoryEN:    "Capture Analysis (Non-DoS)",
+			IsDoS:         false,
+			Route:         "/capture",
+			ActionLabelZH: "打开抓包分析",
+			ActionLabelEN: "Open capture analyzer",
+		})
+		caps.Recommendations = recs
+		return
+	}
+
+	// 1. Best discovery scan for the attached hardware.
+	if f, ok := caps.Features["scan-both"]; ok && f.Available {
+		ad := firstNonEmptyString(f.RecommendedAdapter, caps.PrimaryBR, caps.PrimaryBLE)
+		add(RecommendedTest{
+			ID:            "rec-scan-both",
+			TitleZH:       "双模设备扫描与目标识别",
+			TitleEN:       "Dual-mode scan & target discovery",
+			ReasonZH:      fmt.Sprintf("已具备双模控制器（推荐 %s），一次扫描可同时发现周边 BR/EDR 与 BLE 设备并自动识别厂商与服务能力。", ad),
+			ReasonEN:      fmt.Sprintf("Dual-mode controller ready (recommended: %s); discover nearby BR/EDR and BLE targets in one scan.", ad),
+			Category:      "discovery",
+			CategoryZH:    "信息收集（非 DoS）",
+			CategoryEN:    "Discovery (Non-DoS)",
+			IsDoS:         false,
+			Route:         "/scan",
+			Transport:     "both",
+			Adapter:       ad,
+			ActionLabelZH: "开始双模扫描",
+			ActionLabelEN: "Run dual scan",
+		})
+	} else if f, ok := caps.Features["scan-le"]; ok && f.Available {
+		ad := firstNonEmptyString(f.RecommendedAdapter, caps.PrimaryBLE)
+		add(RecommendedTest{
+			ID:            "rec-scan-le",
+			TitleZH:       "BLE 周边设备扫描与 GATT 识别",
+			TitleEN:       "BLE scan & GATT discovery",
+			ReasonZH:      fmt.Sprintf("当前可用硬件支持 BLE（推荐 %s），先扫描发现目标后再执行 GATT 审计或读写测试。", ad),
+			ReasonEN:      fmt.Sprintf("BLE-capable adapter ready (recommended: %s); scan nearby targets before GATT audit or stress tests.", ad),
+			Category:      "discovery",
+			CategoryZH:    "信息收集（非 DoS）",
+			CategoryEN:    "Discovery (Non-DoS)",
+			IsDoS:         false,
+			Route:         "/scan",
+			Transport:     "le",
+			Adapter:       ad,
+			ActionLabelZH: "开始 BLE 扫描",
+			ActionLabelEN: "Run BLE scan",
+		})
+	} else if f, ok := caps.Features["scan-bredr"]; ok && f.Available {
+		ad := firstNonEmptyString(f.RecommendedAdapter, caps.PrimaryBR)
+		add(RecommendedTest{
+			ID:            "rec-scan-bredr",
+			TitleZH:       "BR/EDR 经典蓝牙扫描与 SDP 识别",
+			TitleEN:       "BR/EDR scan & SDP discovery",
+			ReasonZH:      fmt.Sprintf("当前可用硬件支持 BR/EDR（推荐 %s），可先扫描周围经典蓝牙设备并枚举 SDP 服务。", ad),
+			ReasonEN:      fmt.Sprintf("BR/EDR-capable adapter ready (recommended: %s); discover classic targets and enumerate SDP services.", ad),
+			Category:      "discovery",
+			CategoryZH:    "信息收集（非 DoS）",
+			CategoryEN:    "Discovery (Non-DoS)",
+			IsDoS:         false,
+			Route:         "/scan",
+			Transport:     "bredr",
+			Adapter:       ad,
+			ActionLabelZH: "开始 BR/EDR 扫描",
+			ActionLabelEN: "Run BR/EDR scan",
+		})
+	}
+
+	// 2. Classic BR/EDR bounded load test when supported.
+	if f, ok := caps.Features["br-sdp"]; ok && f.Available {
+		ad := firstNonEmptyString(f.RecommendedAdapter, caps.PrimaryBR)
+		secondBR := ""
+		for _, id := range f.EligibleAdapters {
+			if id != ad {
+				secondBR = id
+				break
+			}
+		}
+		reasonZH := fmt.Sprintf("使用 %s 对授权经典蓝牙目标执行 SDP ServiceSearch 有界负载压测，同步验证协议栈稳定性与 btmon HCI 抓包。", ad)
+		reasonEN := fmt.Sprintf("Run bounded SDP ServiceSearch load with %s against authorized BR/EDR targets with btmon evidence.", ad)
+		if secondBR != "" {
+			reasonZH = fmt.Sprintf("检测到 %d 张 BR/EDR 卡（主卡 %s、副卡 %s），可优先用 %s 执行 SDP 压测，或双卡并行对比兼容性。", caps.BREDRCount, ad, secondBR, ad)
+			reasonEN = fmt.Sprintf("Detected %d BR/EDR adapters (primary %s, secondary %s); run SDP load on %s or compare across both.", caps.BREDRCount, ad, secondBR, ad)
+		}
+		add(RecommendedTest{
+			ID:               "rec-br-sdp",
+			TitleZH:          "BR/EDR 经典蓝牙 SDP / L2CAP 安全压测",
+			TitleEN:          "BR/EDR SDP / L2CAP bounded stress test",
+			ReasonZH:         reasonZH,
+			ReasonEN:         reasonEN,
+			Category:         "dos-load",
+			CategoryZH:       "有界 DoS · 协议负载压测",
+			CategoryEN:       "Bounded DoS · Load Test",
+			IsDoS:            true,
+			Route:            "/br",
+			Case:             "br-sdp",
+			Adapter:          ad,
+			SecondaryAdapter: secondBR,
+			ActionLabelZH:    "去跑 BR/EDR 压测",
+			ActionLabelEN:    "Open BR/EDR test",
+		})
+	}
+
+	// 3. Non-DoS BLE GATT audit when supported.
+	if f, ok := caps.Features["gatt-audit"]; ok && f.Available {
+		ad := firstNonEmptyString(f.RecommendedAdapter, caps.PrimaryBLE)
+		add(RecommendedTest{
+			ID:            "rec-gatt-audit",
+			TitleZH:       "BLE 未配对 GATT 安全审计（只读非 DoS）",
+			TitleEN:       "BLE unauthenticated GATT audit (read-only)",
+			ReasonZH:      fmt.Sprintf("使用 %s 对目标 BLE 设备做无配对只读审计，快速排查敏感特征明文暴露与缺失认证风险。", ad),
+			ReasonEN:      fmt.Sprintf("Use %s for a read-only unauthenticated GATT audit to spot exposed readable characteristics.", ad),
+			Category:      "security-audit",
+			CategoryZH:    "只读安全审计（非 DoS）",
+			CategoryEN:    "Read-only Audit (Non-DoS)",
+			IsDoS:         false,
+			Route:         "/ble",
+			Case:          "gatt-audit",
+			Adapter:       ad,
+			ActionLabelZH: "去跑 GATT 审计",
+			ActionLabelEN: "Run GATT audit",
+		})
+	}
+
+	// 4. BLE Fixture loopback (2+ BLE adapters) or standalone Fixture host.
+	if f, ok := caps.Features["ble-fixture-loopback"]; ok && f.Available && caps.FixtureHost != "" && caps.PrimaryBLE != "" {
+		add(RecommendedTest{
+			ID:               "rec-fixture-loopback",
+			TitleZH:          "双卡本机 BLE Fixture 闭环压测",
+			TitleEN:          "Dual-adapter BLE Fixture loopback test",
+			ReasonZH:         fmt.Sprintf("已检测到双 BLE 组合：由 %s 承载内置 BLE Fixture 靶机，再由 %s 发起 ble-write-command / ble-read 闭环验证，无需外部靶机。", caps.FixtureHost, caps.PrimaryBLE),
+			ReasonEN:         fmt.Sprintf("Dual-BLE topology ready: host the built-in BLE Fixture on %s and run ble-write-command / ble-read from %s.", caps.FixtureHost, caps.PrimaryBLE),
+			Category:         "dos-load",
+			CategoryZH:       "有界 DoS · 闭环验证",
+			CategoryEN:       "Bounded DoS · Loopback",
+			IsDoS:            true,
+			Route:            "/fixture",
+			Case:             "ble-write-command",
+			Adapter:          caps.FixtureHost,
+			SecondaryAdapter: caps.PrimaryBLE,
+			ActionLabelZH:    "去配置 Fixture 闭环",
+			ActionLabelEN:    "Open Fixture loopback",
+		})
+	} else if f, ok := caps.Features["ble-fixture"]; ok && f.Available && caps.FixtureHost != "" {
+		add(RecommendedTest{
+			ID:            "rec-fixture-host",
+			TitleZH:       "启动内置 BLE Fixture 供外部设备连测",
+			TitleEN:       "Start built-in BLE Fixture for external peers",
+			ReasonZH:      fmt.Sprintf("当前具备可广播外设卡（%s），可启动固定 GATT Fixture 供手机或另一台测试机连接验证。", caps.FixtureHost),
+			ReasonEN:      fmt.Sprintf("Peripheral-capable adapter %s is ready to host a fixed GATT Fixture for external phones or peers.", caps.FixtureHost),
+			Category:      "fixture",
+			CategoryZH:    "测试靶机（非 DoS）",
+			CategoryEN:    "Test Fixture (Non-DoS)",
+			IsDoS:         false,
+			Route:         "/fixture",
+			Adapter:       caps.FixtureHost,
+			ActionLabelZH: "启动 BLE Fixture",
+			ActionLabelEN: "Open BLE Fixture",
+		})
+	}
+
+	// 5. Standalone OTA Sniffer companion workflow.
+	if len(sniffers) > 0 {
+		sn := sniffers[0]
+		port := ""
+		if len(sn.Ports) > 0 {
+			port = sn.Ports[0]
+		}
+		reasonZH := fmt.Sprintf("检测到独立空口嗅探器 %s（%s）；执行 BLE 测试时可同步绑定该串口抓空口报文做深度分析。", sn.Name, firstNonEmptyString(strings.Join(sn.Ports, ", "), "serial"))
+		reasonEN := fmt.Sprintf("Standalone OTA sniffer %s detected (%s); capture real air-interface BLE frames alongside active tests.", sn.Name, firstNonEmptyString(strings.Join(sn.Ports, ", "), "serial"))
+		add(RecommendedTest{
+			ID:            "rec-ota-sniffer",
+			TitleZH:       "联动独立空口 Sniffer 旁路抓包分析",
+			TitleEN:       "Pair standalone OTA Sniffer capture",
+			ReasonZH:      reasonZH,
+			ReasonEN:      reasonEN,
+			Category:      "capture",
+			CategoryZH:    "辅助取证（非 DoS）",
+			CategoryEN:    "Evidence Capture (Non-DoS)",
+			IsDoS:         false,
+			Route:         "/capture",
+			SnifferPort:   port,
+			ActionLabelZH: "查看抓包工作台",
+			ActionLabelEN: "Open capture view",
+		})
+	}
+
+	caps.Recommendations = recs
 }
 
 func boolStatus(ok bool, trueVal, falseVal string) string {

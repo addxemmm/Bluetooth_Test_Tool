@@ -28,6 +28,20 @@ func (s *Server) handleAdapters(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, list)
 }
 
+func (s *Server) handleAdapterPolicy(w http.ResponseWriter, r *http.Request) {
+	var req bluetooth.AdapterPolicyUpdate
+	if err := decodeJSON(w, r, &req); err != nil {
+		handleError(w, err)
+		return
+	}
+	list, err := s.bt.SetAdapterPolicy(r.Context(), req)
+	if err != nil {
+		handleError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, list)
+}
+
 func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 	var req bluetooth.ScanRequest
 	if err := decodeJSON(w, r, &req); err != nil {

@@ -46,7 +46,8 @@
 | --- | --- | --- |
 | GET | `/api/v1/health` | 健康检查（免令牌） |
 | GET | `/api/v1/system` | 主机、工具链、helper、适配器、嗅探器、能力矩阵与路径信息 |
-| GET | `/api/v1/adapters` | BlueZ 适配器列表、推荐/默认适配器、`ignored_internal`、`sniffers` 与 `capabilities` |
+| GET | `/api/v1/adapters` | BlueZ 适配器列表、推荐/默认适配器、`ignored_internal`、`sniffers`、`other_usb` 与 `capabilities`（含 `recommendations`） |
+| POST | `/api/v1/adapters/policy` | 运行时切换 `external_only`（是否启用宿主机内置蓝牙）或指定/重置 `preferred_adapter` 默认主卡，持久化到 `<DataDir>/adapter_policy.json` |
 | POST | `/api/v1/scan` | 同步执行有界设备发现 |
 | GET | `/api/v1/scan/latest` | 最近一次扫描结果 |
 | POST | `/api/v1/inspect` | 同步执行 SDP 或 GATT 识别 |
@@ -148,6 +149,15 @@
       "supports_peripheral": true,
       "transport_mode": "dual",
       "detected_role": "dual-primary",
+      "firmware_zh": "Realtek 标准双模 HCI USB 固件（BT 5.3）",
+      "firmware_en": "Realtek dual-mode HCI USB firmware (BT 5.3)",
+      "purpose_zh": "全能主力测试卡（BR/EDR + BLE 双模）：...",
+      "purpose_en": "Primary dual-mode test adapter (BR/EDR + BLE): ...",
+      "usage_hint_zh": "怎么用：...",
+      "usage_hint_en": "How to use: ...",
+      "warning_zh": "",
+      "warning_en": "",
+      "actions": ["workflow", "scan", "br", "ble"],
       "supported_settings": ["powered", "connectable", "discoverable", "bondable", "br/edr", "le", "advertising", "static-addr"],
       "current_settings": ["powered", "connectable", "bondable", "le", "advertising"],
       "busy_by": null,
@@ -179,9 +189,17 @@
       "manufacturer": "Nordic Semiconductor ASA",
       "ports": ["/dev/ttyACM0", "/dev/ttyACM1"],
       "note_zh": "这是 OTA 空口抓包串口设备（不是 hciN 控制器），供 Wireshark/tshark 的 nrf_sniffer_ble extcap 使用。",
-      "note_en": "This is an over-the-air capture serial device (not an hciN controller) used by the Wireshark/tshark nrf_sniffer_ble extcap."
+      "note_en": "This is an over-the-air capture serial device (not an hciN controller) used by the Wireshark/tshark nrf_sniffer_ble extcap.",
+      "firmware_zh": "Nordic nRF Sniffer for Bluetooth LE（空口抓包串口固件）",
+      "firmware_en": "Nordic nRF Sniffer for Bluetooth LE (OTA capture serial firmware)",
+      "purpose_zh": "独立空口旁路嗅探器（不是 hciN 蓝牙适配器）：...",
+      "purpose_en": "Standalone over-the-air BLE sniffer (not an hciN adapter): ...",
+      "usage_hint_zh": "怎么用：...",
+      "usage_hint_en": "How to use: ...",
+      "actions": ["capture", "hardware"]
     }
   ],
+  "other_usb": [],
   "recommended": "hci0",
   "default": "hci0",
   "capabilities": {
@@ -197,6 +215,21 @@
     "bredr_count": 1,
     "le_count": 2,
     "ble_only_count": 1,
+    "sniffer_count": 1,
+    "other_usb_count": 0,
+    "recommendations": [
+      {
+        "id": "rec-scan-both",
+        "priority": 1,
+        "title_zh": "双模设备扫描与目标识别",
+        "title_en": "Dual-mode scan & target discovery",
+        "category": "discovery",
+        "is_dos": false,
+        "route": "/scan",
+        "transport": "both",
+        "adapter": "hci0"
+      }
+    ],
     "features": {
       "scan-both": {
         "id": "scan-both",

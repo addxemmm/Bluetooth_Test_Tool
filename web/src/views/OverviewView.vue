@@ -2,7 +2,8 @@
 import { computed, onMounted, ref } from 'vue'
 import { api } from '../api.js'
 import { L } from '../i18n.js'
-import { store, refreshLive, refreshLatestScan } from '../store.js'
+import { store, refreshLive, refreshLatestScan, copyText, updateAdapterPolicy } from '../store.js'
+import { toast, toastError } from '../toast.js'
 import { statusLabel, statusClass, fmtTime, fmtElapsed, testCategoryClass, transportModeLabel, detectedRoleLabel } from '../format.js'
 import AppIcon from '../components/AppIcon.vue'
 
@@ -11,11 +12,28 @@ const runs = ref([])
 const runsError = ref('')
 const loading = ref(true)
 const error = ref('')
+const policyBusy = ref(false)
 
-const adapters = computed(() => (store.adapters && store.adapters.length ? store.adapters : (data.value && data.value.adapters) || []))
+const adapters = computed(() => (store.adapters && store.adapters.length ? store.adapters : (data.value && Array.isArray(data.value.adapters) ? data.value.adapters : [])))
+const externalAdapters = computed(() => adapters.value.filter((a) => a && a.location !== 'internal'))
+const internalAdapters = computed(() => adapters.value.filter((a) => a && a.location === 'internal'))
 const sniffers = computed(() => (store.sniffers && store.sniffers.length ? store.sniffers : (data.value && Array.isArray(data.value.sniffers) ? data.value.sniffers : [])))
+const otherUsb = computed(() => (store.otherUsb && store.otherUsb.length ? store.otherUsb : (data.value && Array.isArray(data.value.other_usb) ? data.value.other_usb : [])))
+const ignoredInternal = computed(() => (store.ignoredInternal ? store.ignoredInternal : (data.value && Array.isArray(data.value.ignored_internal) ? data.value.ignored_internal : [])))
+const hasOnboard = computed(() => ignoredInternal.value.length > 0 || internalAdapters.value.length > 0)
+const totalActiveHardware = computed(() => adapters.value.length + sniffers.value.length + otherUsb.value.length)
+const externalBreakdown = computed(() => {
+  const parts = []
+  if (externalAdapters.value.length) parts.push(`${externalAdapters.value.length} ${L('个外置 HCI', 'ext HCI')}`)
+  if (internalAdapters.value.length) parts.push(`${internalAdapters.value.length} ${L('个内置 HCI', 'onboard HCI')}`)
+  if (sniffers.value.length) parts.push(`${sniffers.value.length} ${L('个空口 Sniffer', 'Sniffer')}`)
+  if (otherUsb.value.length) parts.push(`${otherUsb.value.length} ${L('个待刷固件', 'pending flash')}`)
+  if (ignoredInternal.value.length) parts.push(`${ignoredInternal.value.length} ${L('个内置未启用', 'onboard hidden')}`)
+  return parts.join(' · ')
+})
 const recommended = computed(() => store.recommendedAdapter || (data.value && data.value.recommended_adapter) || '')
-const caps = computed(() => (data.value && data.value.capabilities && data.value.capabilities.features ? data.value.capabilities : store.capabilities))
+const caps = computed(() => (store.capabilities && store.capabilities.features ? store.capabilities : (data.value && data.value.capabilities && data.value.capabilities.features ? data.value.capabilities : null)))
+const recommendations = computed(() => (caps.value && Array.isArray(caps.value.recommendations) ? caps.value.recommendations : []))
 const capabilityOrder = [
   'br-sdp', 'br-channel', 'l2ping',
   'ble-read', 'ble-cycle', 'ble-write-command', 'ble-write', 'gatt-audit',
@@ -39,6 +57,78 @@ const recentRuns = computed(() => {
     .sort((a, b) => String((b && b.created_at) || '').localeCompare(String((a && a.created_at) || '')))
     .slice(0, 6)
 })
+
+const actionMeta = {
+  workflow: { to: '/workflow', icon: 'activity', zh: '测试流程', en: 'Workflow' },
+  scan: { to: '/scan', icon: 'scan', zh: '去扫描', en: 'Scan' },
+  br: { to: '/br', icon: 'br', zh: 'BR/EDR 测试', en: 'BR/EDR tests' },
+  ble: { to: '/ble', icon: 'ble', zh: 'BLE 测试', en: 'BLE tests' },
+  fixture: { to: '/fixture', icon: 'hardware', zh: 'BLE Fixture 模式', en: 'BLE Fixture' },
+}
+
+function adapterActions(adapter) {
+  const keys = Array.isArray(adapter && adapter.actions) ? adapter.actions : []
+  return keys
+    .map((k) => {
+      const meta = actionMeta[k]
+      if (!meta) return null
+      const query = {}
+      if (k !== 'workflow' && adapter && adapter.id) query.adapter = adapter.id
+      if (k === 'scan' && adapter) {
+        if (adapter.transport_mode === 'ble-only') query.transport = 'le'
+        else if (adapter.transport_mode === 'bredr-only') query.transport = 'bredr'
+      }
+      return {
+        ...meta,
+        target: Object.keys(query).length ? { path: meta.to, query } : meta.to,
+      }
+    })
+    .filter(Boolean)
+}
+
+function recommendationTarget(rec) {
+  if (!rec) return '/'
+  const query = {}
+  if (rec.adapter) query.adapter = rec.adapter
+  if (rec.case) query.case = rec.case
+  if (rec.transport) query.transport = rec.transport
+  return Object.keys(query).length ? { path: rec.route || '/', query } : (rec.route || '/')
+}
+
+async function toggleExternalOnly(externalOnly) {
+  policyBusy.value = true
+  try {
+    await updateAdapterPolicy({ external_only: externalOnly })
+    toast(externalOnly
+      ? L('已切换为仅外置 USB Dongle 模式（自动忽略内置蓝牙）', 'Switched to external USB-only mode')
+      : L('已启用宿主机内置蓝牙控制器，可与外置卡灵活搭配选择', 'Enabled host onboard Bluetooth controller(s)'))
+  } catch (err) {
+    toastError(err)
+  } finally {
+    policyBusy.value = false
+  }
+}
+
+async function pinPreferredAdapter(id) {
+  policyBusy.value = true
+  try {
+    await updateAdapterPolicy({ preferred_adapter: id })
+    toast(id
+      ? L(`已将 ${id} 设为默认主卡`, `Pinned ${id} as default primary adapter`)
+      : L('已恢复自动推荐主卡（优先外置 USB 双模卡）', 'Restored automatic adapter recommendation'))
+  } catch (err) {
+    toastError(err)
+  } finally {
+    policyBusy.value = false
+  }
+}
+
+function adapterIcon(adapter) {
+  if (!adapter) return 'bluetooth'
+  if (adapter.transport_mode === 'ble-only') return 'ble'
+  if (adapter.transport_mode === 'bredr-only') return 'br'
+  return 'bluetooth'
+}
 
 const quickLinks = [
   { to: '/workflow', icon: 'activity', zh: '图形化操作与验证流程', en: 'Graphical operation & verification workflow' },
@@ -133,7 +223,8 @@ onMounted(load)
           <div class="hero-status">
             <span class="hero-status-item">
               <AppIcon name="bluetooth" :size="14" />
-              <span><strong>{{ adapters.length }}</strong> {{ L('个蓝牙适配器', 'adapters') }}</span>
+              <span><strong>{{ totalActiveHardware }}</strong> {{ L('个可用硬件', 'active devices') }}</span>
+              <span v-if="sniffers.length || otherUsb.length || internalAdapters.length" class="muted">({{ adapters.length }} HCI<template v-if="sniffers.length"> + {{ sniffers.length }} Sniffer</template><template v-if="otherUsb.length"> + {{ otherUsb.length }} {{ L('待刷', 'DFU') }}</template>)</span>
             </span>
             <span class="hero-status-item">
               <span>{{ L('推荐', 'Recommended') }}</span>
@@ -173,12 +264,13 @@ onMounted(load)
       </div>
 
       <div class="metric-grid">
-        <router-link class="card metric metric-link accent-info" to="/system">
+        <a class="card metric metric-link accent-info" href="#connected-hardware">
           <span class="metric-icon"><AppIcon name="bluetooth" :size="16" /></span>
-          <p class="metric-label">{{ L('蓝牙适配器', 'Bluetooth adapters') }}</p>
-          <span class="metric-value">{{ adapters.length }}</span>
-          <small>{{ recommended ? L('推荐：', 'Recommended: ') + recommended : L('未检测到可用适配器', 'No adapter detected') }}</small>
-        </router-link>
+          <p class="metric-label">{{ L('已连接可用硬件', 'Active Bluetooth hardware') }}</p>
+          <span class="metric-value">{{ totalActiveHardware }}</span>
+          <small v-if="externalBreakdown">{{ externalBreakdown }}</small>
+          <small v-else>{{ recommended ? L('推荐：', 'Recommended: ') + recommended : L('未检测到可用适配器', 'No adapter detected') }}</small>
+        </a>
         <router-link class="card metric metric-link accent-success" to="/system">
           <span class="metric-icon"><AppIcon name="terminal" :size="16" /></span>
           <p class="metric-label">{{ L('工具链可用', 'Tools available') }}</p>
@@ -199,97 +291,337 @@ onMounted(load)
         </router-link>
       </div>
 
-      <div class="grid two mb">
-        <div class="card card-pad">
-          <div class="card-head">
-            <div>
-              <h2>{{ L('蓝牙适配器', 'Bluetooth adapters') }}</h2>
-              <p>{{ L('来自 /adapters 的实时探测结果，每 3 秒刷新', 'Live view from /adapters, refreshed every 3 seconds') }}</p>
-            </div>
-            <span class="badge" :class="adapters.length ? 'success' : 'warning'">{{ adapters.length }} {{ L('个适配器', 'adapters') }}</span>
+      <div id="connected-hardware" class="card card-pad mb">
+        <div class="card-head">
+          <div>
+            <h2>{{ L('已连接硬件设备全景与使用指南', 'Connected Hardware &amp; Usage Guide') }}</h2>
+            <p>{{ L('自动识别所有已接入的 USB 蓝牙设备、当前运行固件、设备用途与可执行入口（每 3 秒自动刷新）', 'Auto-detects all attached USB Bluetooth devices, firmware, purpose and executable actions (refreshed every 3s)') }}</p>
           </div>
-          <div v-if="adapters.length" class="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>{{ L('适配器', 'Adapter') }}</th>
-                  <th>{{ L('地址 / 版本', 'Address / Version') }}</th>
-                  <th>USB</th>
-                  <th>{{ L('状态', 'State') }}</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="a in adapters" :key="a.id">
-                  <td>
-                    <span class="table-primary mono iface-name">{{ a.id }}</span>
-                    <span class="table-secondary">{{ a.alias || a.name || '—' }}</span>
-                    <span v-if="a.transport_mode" class="badge mt-xs" :class="a.transport_mode === 'dual' ? 'info' : 'neutral'">{{ transportModeLabel(a.transport_mode) }}</span>
-                    <span v-if="a.detected_role" class="chip ml">{{ detectedRoleLabel(a.detected_role) }}</span>
-                  </td>
-                  <td>
-                    <span class="table-primary mono small">{{ a.address || '—' }}</span>
-                    <span class="table-secondary">{{ a.version_name || a.version || '—' }}<template v-if="a.manufacturer_name || a.manufacturer"> · {{ a.manufacturer_name || a.manufacturer }}</template></span>
-                  </td>
-                  <td class="mono small">{{ a.usb ? `${a.usb.vid}:${a.usb.pid}` : '—' }}<span v-if="a.usb && a.usb.product" class="table-secondary"> {{ a.usb.product }}</span></td>
-                  <td>
+          <div class="row gap-sm wrap">
+            <span class="badge" :class="adapters.length ? 'success' : 'warning'">{{ adapters.length }} {{ L('HCI 适配器', 'HCI adapters') }}</span>
+            <span class="badge" :class="sniffers.length ? 'info' : 'neutral'">{{ sniffers.length }} {{ L('空口 Sniffer', 'OTA sniffers') }}</span>
+            <span v-if="otherUsb.length" class="badge warning">{{ otherUsb.length }} {{ L('待刷固件', 'pending flash') }}</span>
+            <span v-if="ignoredInternal.length" class="badge neutral">{{ L('已忽略', 'Ignored') }} {{ ignoredInternal.length }} {{ L('内置', 'onboard') }}</span>
+          </div>
+        </div>
+
+        <div v-if="hasOnboard || store.preferredAdapter" class="hw-policy-bar">
+          <div class="hw-policy-info">
+            <AppIcon name="system" :size="14" />
+            <span v-if="store.externalOnly && ignoredInternal.length">
+              {{ L(`当前优先使用外置 USB 模式；检测到 ${ignoredInternal.length} 个宿主机内置蓝牙未启用，可按需一键开启。`, `External USB-only mode active; ${ignoredInternal.length} onboard controller(s) available to enable anytime.`) }}
+            </span>
+            <span v-else-if="!store.externalOnly && internalAdapters.length">
+              {{ L(`已同时启用宿主机内置蓝牙（外置 USB Dongle 仍自动优先推荐）。`, `Onboard Bluetooth enabled (external USB dongles still ranked first).`) }}
+            </span>
+            <span v-if="store.preferredAdapter" class="chip mono">{{ L('手动主卡：', 'Pinned primary: ') }}{{ store.preferredAdapter }}</span>
+          </div>
+          <div class="hw-policy-actions">
+            <button
+              v-if="store.externalOnly && ignoredInternal.length"
+              class="button primary tiny"
+              type="button"
+              :disabled="policyBusy"
+              @click="toggleExternalOnly(false)"
+            >
+              {{ policyBusy ? L('切换中...', 'Switching...') : L(`启用宿主机内置蓝牙 (${ignoredInternal.length})`, `Enable onboard BT (${ignoredInternal.length})`) }}
+            </button>
+            <button
+              v-else-if="!store.externalOnly && hasOnboard"
+              class="button secondary tiny"
+              type="button"
+              :disabled="policyBusy"
+              @click="toggleExternalOnly(true)"
+            >
+              {{ policyBusy ? L('切换中...', 'Switching...') : L('仅使用外置 USB 模式', 'External USB only') }}
+            </button>
+            <button
+              v-if="store.preferredAdapter"
+              class="button secondary tiny"
+              type="button"
+              :disabled="policyBusy"
+              @click="pinPreferredAdapter('')"
+            >
+              {{ L('恢复自动推荐', 'Reset to auto') }}
+            </button>
+          </div>
+        </div>
+
+        <div v-if="totalActiveHardware" class="hw-device-grid">
+          <article
+            v-for="a in adapters"
+            :key="'hci-' + a.id"
+            class="hw-device-card"
+            :class="{ 'is-recommended': a.recommended || a.id === recommended, 'is-warning': !a.powered }"
+          >
+            <div class="hw-device-head">
+              <div class="hw-device-title">
+                <span class="hw-role-icon"><AppIcon :name="adapterIcon(a)" :size="18" /></span>
+                <div class="min-w-0">
+                  <div class="row gap-sm wrap">
+                    <strong class="mono">{{ a.id }}</strong>
+                    <span class="badge" :class="a.location === 'internal' ? 'warning' : 'success'">{{ a.location === 'internal' ? L('宿主机内置', 'Onboard') : L('外置 USB', 'External USB') }}</span>
                     <span class="badge" :class="a.powered ? 'success' : 'danger'">{{ a.powered ? L('已上电', 'Powered') : L('未上电', 'Off') }}</span>
-                    <span v-if="a.recommended || a.id === recommended" class="badge info ml">{{ L('推荐', 'Recommended') }}</span>
-                    <span v-if="a.busy_by" class="badge warning ml">{{ L('占用中', 'Busy') }}</span>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-          <div v-else class="state-panel bare">
-            <div>
-              <div class="state-symbol"><AppIcon name="alert" :size="20" /></div>
-              <h3>{{ L('未发现蓝牙适配器', 'No Bluetooth adapter found') }}</h3>
-              <p>{{ L('请确认宿主机 BlueZ 正常运行、D-Bus 已挂载到容器，并且 USB 蓝牙适配器已直通到容器内。', 'Check that host BlueZ is running, D-Bus is mounted into the container and the USB Bluetooth adapter is passed through.') }}</p>
+                    <span v-if="a.recommended || a.id === recommended" class="badge info">{{ L('推荐主卡', 'Primary') }}</span>
+                    <span v-if="a.busy_by" class="badge warning">{{ L('占用中', 'Busy') }}</span>
+                  </div>
+                  <small>{{ a.alias || a.name || (a.usb && a.usb.product) || '—' }}</small>
+                </div>
+              </div>
+              <div class="hw-device-badges">
+                <span v-if="a.transport_mode" class="badge" :class="a.transport_mode === 'dual' ? 'info' : 'neutral'">{{ transportModeLabel(a.transport_mode) }}</span>
+                <span v-if="a.detected_role" class="chip">{{ detectedRoleLabel(a.detected_role) }}</span>
+              </div>
+            </div>
+
+            <div class="hw-device-meta">
+              <span v-if="a.address" class="chip mono">{{ a.address }}</span>
+              <span v-if="a.version_name || a.version" class="chip">BT {{ a.version_name || a.version }}</span>
+              <span v-if="a.usb" class="chip mono">USB {{ a.usb.vid }}:{{ a.usb.pid }}</span>
+              <span v-if="a.usb && a.usb.product" class="chip">{{ a.usb.product }}</span>
+              <span v-if="a.driver" class="chip mono">{{ a.driver }}</span>
+            </div>
+
+            <dl class="hw-device-specs">
+              <div>
+                <dt>{{ L('识别固件', 'Firmware') }}</dt>
+                <dd>{{ L(a.firmware_zh || '—', a.firmware_en || '—') }}</dd>
+              </div>
+              <div>
+                <dt>{{ L('设备作用', 'Purpose') }}</dt>
+                <dd>{{ L(a.purpose_zh || '—', a.purpose_en || '—') }}</dd>
+              </div>
+              <div>
+                <dt>{{ L('如何执行', 'How to run') }}</dt>
+                <dd>{{ L(a.usage_hint_zh || '—', a.usage_hint_en || '—') }}</dd>
+              </div>
+            </dl>
+
+            <div v-if="a.warning_zh || a.warning_en" class="hw-device-warn">
+              <AppIcon name="alert" :size="14" />
+              <span>{{ L(a.warning_zh || a.warning_en, a.warning_en || a.warning_zh) }}</span>
+            </div>
+
+            <div v-if="adapterActions(a).length || (a.powered && a.id !== recommended)" class="hw-device-actions">
+              <router-link
+                v-for="act in adapterActions(a)"
+                :key="act.to"
+                class="button secondary tiny"
+                :to="act.target"
+              >
+                <AppIcon :name="act.icon" :size="13" />{{ L(act.zh, act.en) }}
+              </router-link>
+              <button
+                v-if="a.powered && a.id !== recommended"
+                class="button secondary tiny"
+                type="button"
+                :disabled="policyBusy"
+                @click="pinPreferredAdapter(a.id)"
+              >
+                <AppIcon name="target" :size="13" />{{ L('设为默认主卡', 'Set as primary') }}
+              </button>
+            </div>
+          </article>
+
+          <article
+            v-for="(s, idx) in sniffers"
+            :key="'sniffer-' + (s.serial || s.kind || idx)"
+            class="hw-device-card is-sniffer"
+          >
+            <div class="hw-device-head">
+              <div class="hw-device-title">
+                <span class="hw-role-icon is-sniffer"><AppIcon name="radio" :size="18" /></span>
+                <div class="min-w-0">
+                  <div class="row gap-sm wrap">
+                    <strong>{{ s.name || s.product || s.kind }}</strong>
+                    <span class="badge info">{{ L('独立空口 Sniffer（非 HCI）', 'OTA Sniffer (non-HCI)') }}</span>
+                    <span class="badge" :class="tsharkOk ? 'success' : 'warning'">{{ tsharkOk ? L('tshark 已就绪', 'tshark ready') : L('tshark 未安装', 'tshark missing') }}</span>
+                  </div>
+                  <small>{{ s.ports && s.ports.length ? s.ports.join(', ') : L('未检测到串口', 'No serial port') }}</small>
+                </div>
+              </div>
+            </div>
+
+            <div class="hw-device-meta">
+              <span v-if="s.vid && s.pid" class="chip mono">USB {{ s.vid }}:{{ s.pid }}</span>
+              <span v-for="p in s.ports || []" :key="p" class="chip mono">{{ p }}</span>
+              <span v-if="s.serial" class="chip mono">SN: {{ s.serial }}</span>
+            </div>
+
+            <dl class="hw-device-specs">
+              <div>
+                <dt>{{ L('识别固件', 'Firmware') }}</dt>
+                <dd>{{ L(s.firmware_zh || s.name || '—', s.firmware_en || s.name || '—') }}</dd>
+              </div>
+              <div>
+                <dt>{{ L('设备作用', 'Purpose') }}</dt>
+                <dd>{{ L(s.purpose_zh || s.note_zh || '—', s.purpose_en || s.note_en || '—') }}</dd>
+              </div>
+              <div>
+                <dt>{{ L('如何执行', 'How to run') }}</dt>
+                <dd>{{ L(s.usage_hint_zh || s.note_zh || '—', s.usage_hint_en || s.note_en || '—') }}</dd>
+              </div>
+            </dl>
+
+            <div class="hw-device-actions">
+              <router-link class="button secondary tiny" to="/capture">
+                <AppIcon name="capture" :size="13" />{{ L('抓包分析', 'Capture analysis') }}
+              </router-link>
+              <router-link class="button secondary tiny" to="/hardware">
+                <AppIcon name="hardware" :size="13" />{{ L('抓包与硬件指南', 'Hardware guide') }}
+              </router-link>
+              <button
+                v-if="s.ports && s.ports.length"
+                class="button secondary tiny"
+                type="button"
+                @click="copyText(s.ports[0], L('已复制串口路径：', 'Copied serial port: ') + s.ports[0])"
+              >
+                <AppIcon name="copy" :size="13" />{{ L('复制串口', 'Copy port') }}
+              </button>
+            </div>
+          </article>
+
+          <article
+            v-for="(u, idx) in otherUsb"
+            :key="'other-' + (u.serial || u.vid + ':' + u.pid || idx)"
+            class="hw-device-card is-warning"
+          >
+            <div class="hw-device-head">
+              <div class="hw-device-title">
+                <span class="hw-role-icon is-warning"><AppIcon name="alert" :size="18" /></span>
+                <div class="min-w-0">
+                  <div class="row gap-sm wrap">
+                    <strong>{{ u.name }}</strong>
+                    <span class="badge warning">{{ L('需刷写固件', 'Needs firmware flash') }}</span>
+                  </div>
+                  <small>{{ u.ports && u.ports.length ? u.ports.join(', ') : (u.product || `${u.vid}:${u.pid}`) }}</small>
+                </div>
+              </div>
+            </div>
+
+            <div class="hw-device-meta">
+              <span class="chip mono">USB {{ u.vid }}:{{ u.pid }}</span>
+              <span v-for="p in u.ports || []" :key="p" class="chip mono">{{ p }}</span>
+              <span v-if="u.serial" class="chip mono">SN: {{ u.serial }}</span>
+            </div>
+
+            <dl class="hw-device-specs">
+              <div>
+                <dt>{{ L('识别固件', 'Firmware') }}</dt>
+                <dd>{{ L(u.firmware_zh, u.firmware_en) }}</dd>
+              </div>
+              <div>
+                <dt>{{ L('设备作用', 'Purpose') }}</dt>
+                <dd>{{ L(u.purpose_zh, u.purpose_en) }}</dd>
+              </div>
+              <div>
+                <dt>{{ L('如何执行', 'How to run') }}</dt>
+                <dd>{{ L(u.usage_hint_zh, u.usage_hint_en) }}</dd>
+              </div>
+            </dl>
+
+            <div v-if="u.warning_zh || u.warning_en" class="hw-device-warn">
+              <AppIcon name="alert" :size="14" />
+              <span>{{ L(u.warning_zh || u.warning_en, u.warning_en || u.warning_zh) }}</span>
+            </div>
+
+            <div class="hw-device-actions">
+              <router-link class="button secondary tiny" to="/hardware">
+                <AppIcon name="hardware" :size="13" />{{ L('查看固件选型指南', 'Firmware guide') }}
+              </router-link>
+            </div>
+          </article>
+        </div>
+
+        <div v-else class="state-panel bare">
+          <div>
+            <div class="state-symbol"><AppIcon name="alert" :size="20" /></div>
+            <h3>{{ L('当前没有启用的蓝牙硬件', 'No active Bluetooth hardware') }}</h3>
+            <p v-if="ignoredInternal.length">{{ L(`未插入外置 USB 蓝牙 dongle，但检测到 ${ignoredInternal.length} 个宿主机内置蓝牙控制器。点击下方按钮即可立即启用并开始测试。`, `No external USB dongle detected, but ${ignoredInternal.length} host onboard Bluetooth controller(s) are available.`) }}</p>
+            <p v-else>{{ L('请插入外置 USB 蓝牙 dongle 或 nRF52840，并确认宿主机 BlueZ 正常运行、D-Bus 与 USB 设备已挂载到容器内。', 'Plug in an external USB Bluetooth dongle or nRF52840, and confirm host BlueZ, D-Bus and USB passthrough are active.') }}</p>
+            <div class="row gap-sm center-row">
+              <button v-if="ignoredInternal.length" class="button primary small" type="button" :disabled="policyBusy" @click="toggleExternalOnly(false)">
+                {{ policyBusy ? L('启用中...', 'Enabling...') : L('一键启用宿主机内置蓝牙', 'Enable onboard Bluetooth') }}
+              </button>
               <router-link class="button secondary small" to="/hardware">{{ L('查看硬件指南', 'Hardware guide') }}</router-link>
             </div>
           </div>
         </div>
 
-        <div class="card card-pad">
-          <div class="card-head">
-            <div>
-              <h2>{{ L('快速入口', 'Quick actions') }}</h2>
-              <p>{{ L('常用测试流程', 'Common test workflows') }}</p>
+        <details v-if="ignoredInternal.length" class="disclosure hw-ignored-details">
+          <summary>
+            <AppIcon name="info" :size="14" />
+            <span>{{ L(`已自动忽略 ${ignoredInternal.length} 个宿主机内置蓝牙控制器（仅外置 USB Dongle 模式）：`, `Auto-ignored ${ignoredInternal.length} host onboard Bluetooth controller(s) (external USB-only mode): `) }}<strong class="mono">{{ ignoredInternal.map((a) => `${a.id}${a.usb ? ` (${a.usb.vid}:${a.usb.pid})` : ''}`).join(', ') }}</strong></span>
+            <AppIcon class="chevron" name="chevron-down" :size="14" />
+          </summary>
+          <div class="hw-ignored-list">
+            <div v-for="ig in ignoredInternal" :key="'ig-' + ig.id" class="hw-ignored-item">
+              <div class="row between gap-sm">
+                <div class="row gap-sm">
+                  <strong class="mono">{{ ig.id }}</strong>
+                  <span v-if="ig.usb" class="chip mono">{{ ig.usb.vid }}:{{ ig.usb.pid }}</span>
+                  <span v-if="ig.address" class="chip mono">{{ ig.address }}</span>
+                  <span class="badge neutral">{{ L('未启用', 'Hidden') }}</span>
+                </div>
+                <button class="button primary tiny" type="button" :disabled="policyBusy" @click="toggleExternalOnly(false)">
+                  {{ policyBusy ? L('启用中...', 'Enabling...') : L('启用此内置蓝牙卡', 'Enable onboard card') }}
+                </button>
+              </div>
+              <p class="small"><strong>{{ L('识别固件：', 'Firmware: ') }}</strong>{{ L(ig.firmware_zh || '—', ig.firmware_en || '—') }}</p>
+              <p class="small muted"><strong>{{ L('说明：', 'Note: ') }}</strong>{{ L(ig.purpose_zh || '', ig.purpose_en || '') }} {{ L(ig.usage_hint_zh || '', ig.usage_hint_en || '') }}</p>
             </div>
           </div>
-          <div class="quick-links">
-            <router-link v-for="link in quickLinks" :key="link.to" class="quick-link" :to="link.to">
-              <span class="row gap-sm">
-                <AppIcon :name="link.icon" :size="15" />
-                <span>{{ L(link.zh, link.en) }}</span>
-              </span>
-              <AppIcon class="quick-arrow" name="chevron-right" :size="15" />
-            </router-link>
+        </details>
+      </div>
+
+      <div v-if="recommendations.length" class="card card-pad mb">
+        <div class="card-head">
+          <div>
+            <h2>{{ L('智能推荐测试方案', 'Smart Recommended Tests') }}</h2>
+            <p>{{ L('根据当前已启用硬件组合（外置 USB / 内置蓝牙 / BLE Fixture / 空口 Sniffer）自动生成最佳执行顺序与设备分配', 'Automatically generated from your active hardware topology with pre-assigned adapters') }}</p>
+          </div>
+          <span class="badge info">{{ recommendations.length }} {{ L('项推荐', 'suggestions') }}</span>
+        </div>
+        <div class="rec-test-grid">
+          <article v-for="rec in recommendations" :key="rec.id" class="rec-test-card" :class="{ 'is-dos': rec.is_dos }">
+            <div class="rec-test-head">
+              <span class="rec-test-priority">{{ rec.priority }}</span>
+              <span class="badge" :class="testCategoryClass(rec.category, rec.is_dos)">{{ L(rec.category_zh, rec.category_en) }}</span>
+            </div>
+            <h3>{{ L(rec.title_zh, rec.title_en) }}</h3>
+            <div class="rec-test-chips">
+              <span v-if="rec.adapter" class="chip mono">{{ L('主卡', 'Adapter') }}: {{ rec.adapter }}</span>
+              <span v-if="rec.secondary_adapter" class="chip mono">{{ L('协同', 'Peer') }}: {{ rec.secondary_adapter }}</span>
+              <span v-if="rec.sniffer_port" class="chip mono">Sniffer: {{ rec.sniffer_port }}</span>
+            </div>
+            <p>{{ L(rec.reason_zh, rec.reason_en) }}</p>
+            <div class="rec-test-foot">
+              <button v-if="rec.id === 'enable-internal'" class="button primary small" type="button" :disabled="policyBusy" @click="toggleExternalOnly(false)">
+                <AppIcon name="bluetooth" :size="14" />{{ policyBusy ? L('启用中...', 'Enabling...') : L(rec.action_label_zh, rec.action_label_en) }}
+              </button>
+              <router-link v-else class="button primary small" :to="recommendationTarget(rec)">
+                <AppIcon name="play" :size="13" />{{ L(rec.action_label_zh, rec.action_label_en) }}
+              </router-link>
+            </div>
+          </article>
+        </div>
+      </div>
+
+      <div class="card card-pad mb">
+        <div class="card-head">
+          <div>
+            <h2>{{ L('快速入口', 'Quick actions') }}</h2>
+            <p>{{ L('常用测试流程', 'Common test workflows') }}</p>
           </div>
         </div>
-      </div>
-
-      <div v-if="store.ignoredInternal && store.ignoredInternal.length" class="notice info mb">
-        <span class="notice-mark"><AppIcon name="info" :size="14" /></span>
-        <div>
-          <strong>{{ L('仅外置 USB Dongle 模式已启用', 'External USB-only mode active') }}</strong>
-          <p>{{ L(`已自动忽略 ${store.ignoredInternal.length} 个主机内置/板载蓝牙控制器：`, `Automatically ignored ${store.ignoredInternal.length} onboard controller(s): `) }}<span class="mono">{{ store.ignoredInternal.map((a) => `${a.id}${a.usb ? ` (${a.usb.vid}:${a.usb.pid})` : ''}`).join(', ') }}</span>{{ L('。如需包含内置蓝牙，请在环境变量设置 BT_EXTERNAL_ONLY=false。', '. Set BT_EXTERNAL_ONLY=false to include onboard controllers.') }}</p>
-        </div>
-      </div>
-
-      <div v-if="sniffers.length" class="notice info mb">
-        <span class="notice-mark"><AppIcon name="info" :size="14" /></span>
-        <div>
-          <strong>{{ L('已检测到独立空口 Sniffer', 'External OTA sniffer detected') }}</strong>
-          <p>
-            <template v-for="(s, i) in sniffers" :key="s.serial || s.kind || i">
-              <span v-if="i"> · </span>
-              <span class="mono">{{ s.name || s.product || s.kind }}</span>
-              <span v-if="s.vid && s.pid" class="mono"> ({{ s.vid }}:{{ s.pid }})</span>
-              <span v-if="s.ports && s.ports.length" class="mono"> — {{ s.ports.join(', ') }}</span>
-            </template>
-            <span> · {{ tsharkOk ? L('tshark 已就绪', 'tshark ready') : L('tshark 未安装', 'tshark not installed') }}</span>
-          </p>
+        <div class="quick-links quick-links-grid">
+          <router-link v-for="link in quickLinks" :key="link.to" class="quick-link" :to="link.to">
+            <span class="row gap-sm">
+              <AppIcon :name="link.icon" :size="15" />
+              <span>{{ L(link.zh, link.en) }}</span>
+            </span>
+            <AppIcon class="quick-arrow" name="chevron-right" :size="15" />
+          </router-link>
         </div>
       </div>
 

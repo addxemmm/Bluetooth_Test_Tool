@@ -31,7 +31,9 @@ export const store = reactive({
   version: '',
   adapters: [],
   sniffers: [],
+  otherUsb: [],
   recommendedAdapter: '',
+  preferredAdapter: '',
   externalOnly: true,
   ignoredInternal: [],
   capabilities: null,
@@ -81,7 +83,9 @@ function applyAdapters(res) {
   if (!res || typeof res !== 'object') return
   store.adapters = Array.isArray(res.adapters) ? res.adapters : []
   store.sniffers = Array.isArray(res.sniffers) ? res.sniffers : []
+  store.otherUsb = Array.isArray(res.other_usb) ? res.other_usb : []
   store.recommendedAdapter = res.recommended || res.default || ''
+  store.preferredAdapter = res.preferred_adapter || ''
   if (typeof res.external_only === 'boolean') store.externalOnly = res.external_only
   store.ignoredInternal = Array.isArray(res.ignored_internal) ? res.ignored_internal : []
   if (res.capabilities && typeof res.capabilities === 'object') {
@@ -99,6 +103,12 @@ export async function refreshAdapters() {
     store.adapterError = (err && err.message) || String(err)
     return store.adapters
   }
+}
+
+export async function updateAdapterPolicy(patch = {}) {
+  const res = await api.setAdapterPolicy(patch)
+  applyAdapters(res)
+  return res
 }
 
 export async function refreshLive() {

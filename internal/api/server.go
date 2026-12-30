@@ -54,6 +54,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+apiPrefix+"/health", s.handleHealth)
 	mux.HandleFunc("GET "+apiPrefix+"/system", s.handleSystem)
 	mux.HandleFunc("GET "+apiPrefix+"/adapters", s.handleAdapters)
+	mux.HandleFunc("POST "+apiPrefix+"/adapters/policy", s.handleAdapterPolicy)
 	mux.HandleFunc("POST "+apiPrefix+"/scan", s.handleScan)
 	mux.HandleFunc("GET "+apiPrefix+"/scan/latest", s.handleScanLatest)
 	mux.HandleFunc("POST "+apiPrefix+"/inspect", s.handleInspect)

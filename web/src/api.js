@@ -52,6 +52,7 @@ export const api = {
   health: () => request('/health'),
   system: () => request('/system'),
   adapters: () => request('/adapters'),
+  setAdapterPolicy: (body = {}) => request('/adapters/policy', { method: 'POST', body }),
 
   scan: ({ adapter, transport = 'both', duration = 8 } = {}) =>
     request('/scan', { method: 'POST', body: { adapter, transport, duration: Number(duration) || 8 } }),

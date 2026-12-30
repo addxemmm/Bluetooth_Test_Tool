@@ -2131,3 +2131,240 @@ pre.plan-pre { max-height: 260px; overflow: auto; margin: 0; padding: 12px; bord
   .flow-step { flex: 1 1 100%; }
   .workflow-path-option { min-width: 0; width: 100%; max-width: none; }
 }
+
+/* --------------------------------------------------------------------------
+   Connected Hardware Showcase (Overview / System / Hardware)
+   -------------------------------------------------------------------------- */
+
+.min-w-0 { min-width: 0; }
+.hw-col-wrap { white-space: normal !important; min-width: 240px; max-width: 420px; line-height: 1.45; }
+
+.hw-device-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: 14px;
+}
+
+.hw-device-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 15px 16px;
+  border: 1px solid var(--border);
+  border-radius: 15px;
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-soft), var(--card-sheen);
+  min-width: 0;
+}
+.hw-device-card.is-recommended {
+  border-color: color-mix(in srgb, var(--mint-500) 45%, var(--border));
+  box-shadow: inset 0 3px 0 var(--mint-500), var(--shadow-soft), var(--card-sheen);
+}
+.hw-device-card.is-sniffer {
+  border-color: var(--info-border);
+  box-shadow: inset 0 3px 0 var(--info-fg), var(--shadow-soft), var(--card-sheen);
+}
+.hw-device-card.is-warning {
+  border-color: var(--warning-border);
+  box-shadow: inset 0 3px 0 var(--warning-fg), var(--shadow-soft), var(--card-sheen);
+}
+
+.hw-device-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.hw-device-title {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 200px;
+}
+.hw-device-title strong { font-size: 14.5px; line-height: 1.3; overflow-wrap: anywhere; }
+.hw-device-title small { display: block; margin-top: 2px; color: var(--text-faint); font-size: 11.5px; overflow-wrap: anywhere; }
+.hw-device-badges { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+
+.hw-role-icon.is-sniffer { background: var(--info-bg); color: var(--info-fg); }
+.hw-role-icon.is-warning { background: var(--warning-bg); color: var(--warning-fg); }
+
+.hw-device-meta { display: flex; flex-wrap: wrap; gap: 5px; }
+
+.hw-device-specs {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 11px 12px;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: var(--surface-soft);
+}
+.hw-device-specs > div {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr);
+  gap: 8px;
+  align-items: baseline;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.hw-device-specs dt {
+  color: var(--text-faint);
+  font-size: 11.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.hw-device-specs dd {
+  margin: 0;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.hw-device-warn {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 11px;
+  border: 1px solid var(--warning-border);
+  border-radius: 10px;
+  background: var(--warning-bg);
+  color: var(--warning-fg);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+.hw-device-warn .app-icon { margin-top: 2px; }
+
+.hw-device-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: auto;
+  padding-top: 2px;
+}
+
+.hw-ignored-details {
+  margin-top: 14px;
+  padding: 10px 12px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 12px;
+  background: var(--surface-soft);
+}
+.hw-ignored-details > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--text-soft);
+}
+.hw-ignored-details > summary .chevron { margin-left: auto; }
+.hw-ignored-list {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+.hw-ignored-item {
+  display: grid;
+  gap: 4px;
+  padding: 9px 11px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+}
+.hw-ignored-item p { margin: 0; line-height: 1.45; }
+
+.quick-links-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+  gap: 8px;
+}
+
+@media (max-width: 640px) {
+  .hw-device-grid { grid-template-columns: minmax(0, 1fr); }
+  .hw-device-specs > div { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+}
+
+/* --------------------------------------------------------------------------
+   Adapter policy bar & smart recommended tests
+   -------------------------------------------------------------------------- */
+
+.hw-policy-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-soft);
+}
+.hw-policy-info {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-soft);
+}
+.hw-policy-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+
+.rec-test-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+  gap: 12px;
+}
+.rec-test-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 15px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-soft), var(--card-sheen);
+  min-width: 0;
+}
+.rec-test-card.is-dos {
+  border-color: color-mix(in srgb, var(--warning-border) 85%, var(--border));
+}
+.rec-test-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.rec-test-priority {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  background: var(--surface-mint);
+  color: var(--mint-600);
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.rec-test-card h3 {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.35;
+}
+.rec-test-card p {
+  margin: 0;
+  color: var(--text-soft);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.rec-test-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+.rec-test-foot { margin-top: auto; padding-top: 2px; display: flex; flex-wrap: wrap; gap: 6px; }
+
+@media (max-width: 640px) {
+  .rec-test-grid { grid-template-columns: minmax(0, 1fr); }
+}
