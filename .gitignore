@@ -1,0 +1,26 @@
+# Local build artifacts
+/bin/
+/web/dist/
+/web/node_modules/
+/internal/webui/dist/*
+!/internal/webui/dist/.gitkeep
+
+# Local environment and secrets
+.env
+.env.*
+!.env.example
+
+# Local data, captures and evidence
+/data/
+/runs/
+*.btsnoop
+*.pcap
+*.pcapng
+
+# Editor / OS noise
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+__pycache__/
+*.pyc

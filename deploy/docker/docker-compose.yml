@@ -1,0 +1,73 @@
+# Bluetooth Test Tool — single-container deployment.
+#
+# Build and start:
+#   cp .env.example .env
+#   docker compose -f deploy/docker/docker-compose.yml --env-file .env build
+#   docker compose -f deploy/docker/docker-compose.yml --env-file .env up -d
+#
+# network_mode: host is required so Bluetooth adapters and HCI sockets are
+# visible in the host network namespace and the Go backend can run btmon/HCI
+# operations against the real adapters. The container runs privileged and as
+# root because btmon needs CAP_NET_ADMIN/CAP_NET_RAW.
+# /run/dbus is mounted so the helper can talk to host bluetoothd over the
+# system D-Bus; /dev/bus/usb is mounted for USB Bluetooth adapters and tools.
+#
+# The explicit project name keeps this stack isolated from other compose stacks
+# deployed from a sibling directory (for example WiFi Test Tool, whose compose
+# file also lives under deploy/docker/).
+name: bluetooth-test-tool
+
+services:
+  bluetooth-test-tool:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+      args:
+        BT_UBUNTU_IMAGE: ${BT_UBUNTU_IMAGE:-ubuntu:24.04}
+        BT_GO_VERSION: ${BT_GO_VERSION:-1.22.12}
+        BT_NODE_VERSION: ${BT_NODE_VERSION:-20.19.0}
+        BT_GO_MIRROR: ${BT_GO_MIRROR:-https://go.dev/dl}
+        BT_NODE_MIRROR: ${BT_NODE_MIRROR:-https://nodejs.org/dist}
+        BT_NPM_REGISTRY: ${BT_NPM_REGISTRY:-https://registry.npmjs.org}
+        BT_PIP_INDEX_URL: ${BT_PIP_INDEX_URL:-https://pypi.org/simple}
+        OCI_VERSION: ${BT_VERSION:-0.1.0}
+        OCI_REVISION: ${BT_REVISION:-unknown}
+        OCI_SOURCE: ${BT_SOURCE:-https://github.com/addxemmm/bluetooth-test-tool}
+    image: ${BT_IMAGE:-bluetooth-test-tool:0.1.0}
+    container_name: bluetooth-test-tool
+    network_mode: host
+    privileged: true
+    init: true
+    restart: unless-stopped
+    volumes:
+      - /dev/bus/usb:/dev/bus/usb
+      - /run/dbus:/run/dbus
+      - bt-data:/data
+    environment:
+      BT_LISTEN: ${BT_LISTEN:-0.0.0.0:18081}
+      BT_API_TOKEN: ${BT_API_TOKEN:-}
+      BT_DATA_DIR: ${BT_DATA_DIR:-/data}
+      BT_EVIDENCE_DIR: ${BT_EVIDENCE_DIR:-/data/evidence}
+      BT_CAPTURES_DIR: ${BT_CAPTURES_DIR:-/data/captures}
+      BT_RUN_DIR: ${BT_RUN_DIR:-/run/bluetooth-test-tool}
+      BT_HELPER: ${BT_HELPER:-/opt/bt-helper/bt_helper.py}
+      BT_HELPER_PYTHON: ${BT_HELPER_PYTHON:-/opt/bt-helper/venv/bin/python}
+      BT_ENABLE_CAPTURE: ${BT_ENABLE_CAPTURE:-true}
+      BT_EXTERNAL_ONLY: ${BT_EXTERNAL_ONLY:-true}
+      BT_DEFAULT_ADAPTER: ${BT_DEFAULT_ADAPTER:-}
+      TZ: ${TZ:-Asia/Shanghai}
+    healthcheck:
+      test: ["CMD-SHELL", "listen=\"$${BT_LISTEN:-0.0.0.0:18081}\"; port=\"$${listen##*:}\"; curl -fsS -m 3 \"http://127.0.0.1:$${port}/api/v1/health\" >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    stop_grace_period: 25s
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
+
+volumes:
+  bt-data:

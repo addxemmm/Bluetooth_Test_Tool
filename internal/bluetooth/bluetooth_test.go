@@ -1,0 +1,687 @@
+package bluetooth
+
+import (
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"math"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/addxemmm/bluetooth-test-tool/internal/config"
+	"github.com/addxemmm/bluetooth-test-tool/internal/job"
+	"github.com/addxemmm/bluetooth-test-tool/internal/sysop"
+	"github.com/addxemmm/bluetooth-test-tool/internal/testutil"
+)
+
+func TestAdaptersHonorsConfiguredDefaultAdapter(t *testing.T) {
+	tmp := t.TempDir()
+	helperPath := filepath.Join(tmp, "bt_helper.py")
+	pythonPath := filepath.Join(tmp, "python")
+	for _, p := range []string{helperPath, pythonPath} {
+		if err := os.WriteFile(p, []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fake := &testutil.FakeRunner{
+		Handler: func(name string, args []string) (sysop.Result, error) {
+			return sysop.Result{Stdout: `{"ok":true,"adapters":[{"id":"hci0","address":"AA:BB:CC:DD:EE:01","name":"built-in","powered":true},{"id":"hci1","address":"AA:BB:CC:DD:EE:02","name":"usb","powered":true}]}`}, nil
+		},
+	}
+	cfg := config.Config{HelperPath: helperPath, HelperPython: pythonPath, DefaultAdapter: "hci1"}
+	m := NewManager(cfg, fake, job.NewManager(5), "test")
+	list, err := m.Adapters(context.Background())
+	if err != nil {
+		t.Fatalf("Adapters: %v", err)
+	}
+	if list.Recommended != "hci1" || list.Default != "hci1" {
+		t.Fatalf("configured default not honored: %+v", list)
+	}
+	if list.Adapters[0].Recommended || !list.Adapters[1].Recommended {
+		t.Fatalf("unexpected recommended flags: %+v", list.Adapters)
+	}
+}
+
+func TestNormalizeScanRequest(t *testing.T) {
+	req := ScanRequest{Transport: "", Duration: 0}
+	if err := req.Normalize("hci0"); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if req.Adapter != "hci0" || req.Transport != "both" || req.Duration != 8 {
+		t.Fatalf("unexpected defaults: %+v", req)
+	}
+	bad := []ScanRequest{
+		{Adapter: "x0", Transport: "both", Duration: 8},
+		{Adapter: "hci0", Transport: "wifi", Duration: 8},
+		{Adapter: "hci0", Transport: "both", Duration: 2},
+		{Adapter: "hci0", Transport: "both", Duration: 31},
+	}
+	for _, r := range bad {
+		if err := r.Normalize("hci0"); err == nil {
+			t.Fatalf("expected error for %+v", r)
+		}
+	}
+}
+
+func TestNormalizeTestRequests(t *testing.T) {
+	goodMAC := "AA:BB:CC:DD:EE:01"
+	br := BrSDPRequest{Target: goodMAC}
+	if err := br.Normalize("hci0"); err != nil {
+		t.Fatalf("br-sdp defaults: %v", err)
+	}
+	if br.Rate != 10 || br.Duration != 10 || br.MaxOps != 100 || br.UUID16 != 0x110B {
+		t.Fatalf("unexpected br-sdp defaults: %+v", br)
+	}
+	if err := (&BrSDPRequest{Target: goodMAC, Rate: 25}).Normalize("hci0"); err == nil {
+		t.Fatal("expected rate cap error")
+	}
+	if err := (&BrSDPRequest{Target: "00:00:00:00:00:00"}).Normalize("hci0"); err == nil {
+		t.Fatal("expected broadcast/zero MAC rejection")
+	}
+
+	read := BLEReadRequest{Target: goodMAC, Characteristic: "0x2a00"}
+	if err := read.Normalize("hci0"); err != nil {
+		t.Fatalf("ble-read valid: %v", err)
+	}
+	if err := (&BLEReadRequest{Target: goodMAC, Characteristic: "not-a-uuid"}).Normalize("hci0"); err == nil {
+		t.Fatal("expected invalid characteristic error")
+	}
+	if err := (&BLEReadRequest{Target: goodMAC, Characteristic: "0x2a00", Rate: 21}).Normalize("hci0"); err == nil {
+		t.Fatal("expected ble-read rate cap")
+	}
+
+	write := BLEWriteRequest{Target: goodMAC, Characteristic: "0x2a00", PayloadHex: "0102", Mode: "with"}
+	if err := write.Normalize("hci0"); err == nil {
+		t.Fatal("expected generic write confirmation requirement")
+	}
+	write.Confirm = true
+	if err := write.Normalize("hci0"); err != nil {
+		t.Fatalf("generic write valid: %v", err)
+	}
+	odd := BLEWriteRequest{Target: goodMAC, Characteristic: "0x2a00", PayloadHex: "abc", Mode: "with", Confirm: true}
+	if err := odd.Normalize("hci0"); err == nil {
+		t.Fatal("expected odd hex payload rejection")
+	}
+
+	fixture := BLEWriteCommandRequest{Target: goodMAC}
+	if err := fixture.Normalize("hci0"); err == nil {
+		t.Fatal("expected fixture confirmation requirement")
+	}
+	fixture.ConfirmFixture = true
+	if err := fixture.Normalize("hci0"); err != nil {
+		t.Fatalf("fixture valid: %v", err)
+	}
+	if fixture.Rate != 100 || fixture.Duration != 10 || fixture.MaxOps != 1000 || *fixture.Baseline != 5 || *fixture.Recovery != 10 {
+		t.Fatalf("unexpected fixture defaults: %+v", fixture)
+	}
+
+	ping := L2PingRequest{Target: goodMAC}
+	if err := ping.Normalize("hci0"); err != nil {
+		t.Fatalf("l2ping valid: %v", err)
+	}
+	if ping.Count != 10 || ping.Size != 44 || ping.TimeoutMs != 1000 || ping.DelayMs == nil || *ping.DelayMs != 200 {
+		t.Fatalf("unexpected l2ping defaults: %+v", ping)
+	}
+	flood := L2PingRequest{Target: goodMAC, Flood: true}
+	if err := flood.Normalize("hci0"); err != nil {
+		t.Fatalf("l2ping flood: %v", err)
+	}
+	if *flood.DelayMs != 0 {
+		t.Fatalf("flood must force delay 0, got %d", *flood.DelayMs)
+	}
+	if err := (&L2PingRequest{Target: goodMAC, Count: 1001}).Normalize("hci0"); err == nil {
+		t.Fatal("expected l2ping count cap")
+	}
+}
+
+const sampleSDPXML = `<?xml version="1.0" encoding="UTF-8"?>
+<records>
+<record>
+  <attribute id="0x0000"><uint32 value="0x10005"/></attribute>
+  <attribute id="0x0001"><sequence><uuid value="0x1101"/></sequence></attribute>
+  <attribute id="0x0004"><sequence><sequence><uuid value="0x0100"/><uint32 value="0x0001"/></sequence><sequence><uuid value="0x0003"/><uint32 value="0x0003"/></sequence></sequence></attribute>
+  <attribute id="0x0100"><text value="Serial Port"/></attribute>
+</record>
+<record>
+  <attribute id="0x0000"><uint32 value="0x10006"/></attribute>
+  <attribute id="0x0001"><sequence><uuid value="0x1105"/></sequence></attribute>
+  <attribute id="0x0004"><sequence><sequence><uuid value="0x0100"/><uint32 value="0x0003"/></sequence><sequence><uuid value="0x0008"/></sequence></sequence></attribute>
+  <attribute id="0x0100"><text value="OBEX Object Push"/></attribute>
+</record>
+</records>`
+
+func TestParseSDPXML(t *testing.T) {
+	services, err := parseSDPXML(sampleSDPXML)
+	if err != nil {
+		t.Fatalf("parseSDPXML: %v", err)
+	}
+	if len(services) != 2 {
+		t.Fatalf("expected 2 services, got %d", len(services))
+	}
+	if services[0].Name != "Serial Port" || services[0].Handle != "0x10005" {
+		t.Fatalf("unexpected first service: %+v", services[0])
+	}
+	if services[0].PSM == nil || *services[0].PSM != 1 {
+		t.Fatalf("expected PSM 1, got %+v", services[0].PSM)
+	}
+	if services[0].RFCOMMChannel == nil || *services[0].RFCOMMChannel != 3 {
+		t.Fatalf("expected RFCOMM channel 3, got %+v", services[0].RFCOMMChannel)
+	}
+	if len(services[0].Classes) != 1 || services[0].Classes[0].UUID16 != 0x1101 || services[0].Classes[0].Name != "Serial Port" {
+		t.Fatalf("unexpected classes: %+v", services[0].Classes)
+	}
+	if !strings.Contains(services[0].Protocol, "L2CAP") || !strings.Contains(services[0].Protocol, "RFCOMM") {
+		t.Fatalf("unexpected protocol: %q", services[0].Protocol)
+	}
+	findings := sdpFindings(services)
+	ids := map[string]string{}
+	for _, f := range findings {
+		ids[f.ID] = f.Severity
+	}
+	if ids["SDP-PROFILE-0x1105"] != "warn" || ids["SDP-PROFILE-0x1101"] != "warn" {
+		t.Fatalf("expected SPP and OBEX findings, got %+v", ids)
+	}
+}
+
+func TestParseSDPXMLEmpty(t *testing.T) {
+	services, err := parseSDPXML("no xml here")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(services) != 0 {
+		t.Fatalf("expected no services, got %d", len(services))
+	}
+}
+
+func buildBTSnoop(t *testing.T, packets [][]byte) []byte {
+	t.Helper()
+	var out []byte
+	hdr := make([]byte, 16)
+	copy(hdr, []byte("btsnoop\x00"))
+	binary.BigEndian.PutUint32(hdr[8:12], 1)
+	binary.BigEndian.PutUint32(hdr[12:16], 1001)
+	out = append(out, hdr...)
+	base := uint64(1767225600) * 1_000_000
+	for i, p := range packets {
+		rec := make([]byte, 24)
+		binary.BigEndian.PutUint32(rec[0:4], uint32(len(p)))
+		binary.BigEndian.PutUint32(rec[4:8], uint32(len(p)))
+		binary.BigEndian.PutUint32(rec[8:12], 0)
+		binary.BigEndian.PutUint64(rec[16:24], base+uint64(i)*1000)
+		out = append(out, rec...)
+		out = append(out, p...)
+	}
+	return out
+}
+
+func TestAnalyzeBTSnoop(t *testing.T) {
+	cmdReset := []byte{0x01, 0x03, 0x0C, 0x00}
+	evtComplete := []byte{0x04, 0x0E, 0x04, 0x03, 0x0C, 0x00, 0x00}
+	evtLE := []byte{0x04, 0x3E, 0x03, 0x01, 0x00, 0x00}
+	// ACL: type 0x02, handle/flags, dlen, l2cap len, cid=0x0004, ATT Read Request 0x0A
+	aclATT := []byte{0x02, 0x01, 0x20, 0x08, 0x00, 0x04, 0x00, 0x04, 0x00, 0x0A, 0x01, 0x00, 0x03, 0x00}
+	// ACL: cid=0x0006, SMP Pairing Request 0x01
+	aclSMP := []byte{0x02, 0x01, 0x20, 0x08, 0x00, 0x04, 0x00, 0x06, 0x00, 0x01, 0x03, 0x00, 0x01, 0x10}
+	data := buildBTSnoop(t, [][]byte{cmdReset, evtComplete, evtLE, aclATT, aclSMP})
+	res, err := AnalyzeBTSnoop(strings.NewReader(string(data)))
+	if err != nil {
+		t.Fatalf("AnalyzeBTSnoop: %v", err)
+	}
+	if !res.OK || res.Packets != 5 || res.Version != 1 || res.Datalink != 1001 {
+		t.Fatalf("unexpected header result: %+v", res)
+	}
+	if res.HCI.Commands != 1 || res.HCI.Events != 2 || res.HCI.ACL != 2 {
+		t.Fatalf("unexpected HCI counts: %+v", res.HCI)
+	}
+	if len(res.TopCommands) != 1 || res.TopCommands[0].Name != "Reset" {
+		t.Fatalf("unexpected commands: %+v", res.TopCommands)
+	}
+	if len(res.LEMeta) != 1 || res.LEMeta[0].Name != "LE Connection Complete" {
+		t.Fatalf("unexpected LE meta: %+v", res.LEMeta)
+	}
+	if len(res.ATTOps) != 1 || res.ATTOps[0].Name != "Read Request" {
+		t.Fatalf("unexpected ATT ops: %+v", res.ATTOps)
+	}
+	if len(res.SMPOps) != 1 || res.SMPOps[0].Name != "Pairing Request" {
+		t.Fatalf("unexpected SMP ops: %+v", res.SMPOps)
+	}
+	if res.FirstTS == "" || res.LastTS == "" {
+		t.Fatalf("expected timestamps, got %q %q", res.FirstTS, res.LastTS)
+	}
+}
+
+func TestAnalyzeBTSnoopMonitorFormat(t *testing.T) {
+	var out []byte
+	hdr := make([]byte, 16)
+	copy(hdr, []byte("btsnoop\x00"))
+	binary.BigEndian.PutUint32(hdr[8:12], 1)
+	binary.BigEndian.PutUint32(hdr[12:16], 2001)
+	out = append(out, hdr...)
+	add := func(flags uint32, payload []byte) {
+		rec := make([]byte, 24)
+		binary.BigEndian.PutUint32(rec[0:4], uint32(len(payload)))
+		binary.BigEndian.PutUint32(rec[4:8], uint32(len(payload)))
+		binary.BigEndian.PutUint32(rec[8:12], flags)
+		binary.BigEndian.PutUint64(rec[16:24], 63966784523310998)
+		out = append(out, rec...)
+		out = append(out, payload...)
+	}
+	add(0xffff000c, []byte("Linux version 6.17.0"))                                                       // system note: ignored
+	add(0x00000000, []byte{0x01, 0x02, 0x03, 0x04, 0x05})                                                 // new index: ignored
+	add(0x00000002, []byte{0x03, 0x0C, 0x00})                                                             // HCI Reset command
+	add(0xffff000e, []byte{0x00, 0x00, 0x01, 0x00})                                                       // ctrl open: ignored
+	add(0x00000003, []byte{0x0E, 0x04, 0x03, 0x0C, 0x00, 0x00})                                           // Command Complete event
+	add(0x00000004, []byte{0x01, 0x20, 0x08, 0x00, 0x04, 0x00, 0x04, 0x00, 0x0A, 0x01, 0x00, 0x03, 0x00}) // ACL ATT read
+	res, err := AnalyzeBTSnoop(strings.NewReader(string(out)))
+	if err != nil {
+		t.Fatalf("AnalyzeBTSnoop monitor: %v", err)
+	}
+	if res.Datalink != 2001 || res.Packets != 3 || res.HCI.Commands != 1 || res.HCI.Events != 1 || res.HCI.ACL != 1 {
+		t.Fatalf("unexpected monitor result: %+v", res)
+	}
+	if len(res.TopCommands) != 1 || res.TopCommands[0].Name != "Reset" {
+		t.Fatalf("unexpected monitor command names: %+v", res.TopCommands)
+	}
+	if len(res.ATTOps) != 1 || res.ATTOps[0].Name != "Read Request" {
+		t.Fatalf("unexpected monitor ATT ops: %+v", res.ATTOps)
+	}
+	if res.Warnings != nil && len(res.Warnings) > 0 {
+		t.Fatalf("unexpected warnings: %+v", res.Warnings)
+	}
+	if !strings.HasPrefix(res.FirstTS, "2026-12-29T07:15:23") {
+		t.Fatalf("unexpected monitor timestamp: %q", res.FirstTS)
+	}
+}
+
+func TestAnalyzeBTSnoopRejectsGarbage(t *testing.T) {
+	if _, err := AnalyzeBTSnoop(strings.NewReader("not a btsnoop file at all")); err == nil {
+		t.Fatal("expected error")
+	}
+	res, err := AnalyzeBTSnoop(strings.NewReader("btsnoop\x00" + strings.Repeat("\x00", 8)))
+	if err != nil {
+		t.Fatalf("header-only capture should parse: %v", err)
+	}
+	if res.Packets != 0 || len(res.Warnings) == 0 {
+		t.Fatalf("expected zero-packet warning, got %+v", res)
+	}
+}
+
+func TestFindingsAndGrades(t *testing.T) {
+	if got := securityGrade(nil); got != "pass" {
+		t.Fatalf("empty findings should pass, got %s", got)
+	}
+	if got := securityGrade([]Finding{{Severity: "warn"}}); got != "warn" {
+		t.Fatalf("warn finding should grade warn, got %s", got)
+	}
+	if got := securityGrade([]Finding{{Severity: "warn"}, {Severity: "high"}}); got != "fail" {
+		t.Fatalf("high finding should grade fail, got %s", got)
+	}
+	g := &GATTInfo{
+		Services: []GATTService{{
+			UUID: "00001812-0000-1000-8000-00805f9b34fb", Description: "HID",
+			Characteristics: []GATTCharacteristic{{
+				UUID: "00002a4d-0000-1000-8000-00805f9b34fb", Description: "Report",
+				Handle: 0x0012, Properties: []string{"read", "write", "notify"},
+			}},
+		}},
+		ReadAudit: []GATTReadAttempt{
+			{UUID: "00002a4d-0000-1000-8000-00805f9b34fb", Handle: 0x0012, OK: true, ValueHex: "01"},
+			{UUID: "00002a00-0000-1000-8000-00805f9b34fb", Handle: 0x0003, OK: false, Error: "Insufficient Authentication"},
+		},
+	}
+	findings := gattFindings(g, true)
+	ids := map[string]string{}
+	for _, f := range findings {
+		ids[f.ID] = f.Severity
+	}
+	if ids["GATT-HID-SERVICE"] != "high" || ids["GATT-WRITABLE"] != "warn" || ids["GATT-READ-WITHOUT-PAIRING"] != "info" || ids["GATT-AUTH-ENFORCED"] != "pass" {
+		t.Fatalf("unexpected GATT findings: %+v", ids)
+	}
+}
+
+func TestScanFindingsLegacyPairing(t *testing.T) {
+	adapter := Adapter{ID: "hci0", Address: "AA:BB:CC:DD:EE:FF", Discoverable: true}
+	devices := []Device{
+		{Address: "11:22:33:44:55:66", DisplayName: "Old Phone", LegacyPairing: true},
+		{Address: "11:22:33:44:55:77", DisplayName: "New Phone"},
+	}
+	findings := scanFindings(adapter, devices, "both")
+	ids := map[string]bool{}
+	for _, f := range findings {
+		ids[f.ID] = true
+	}
+	if !ids["ADAPTER-DISCOVERABLE"] || !ids["DEVICE-LEGACY-PAIRING"] {
+		t.Fatalf("expected discoverable and legacy pairing findings, got %+v", findings)
+	}
+}
+
+func TestMetricsForBRChannelAndLatency(t *testing.T) {
+	events := []map[string]any{
+		{"event": "channel_attempt", "cycle": json.Number("1")},
+		{"event": "channel_connected", "cycle": json.Number("1")},
+		{"event": "channel_attempt", "cycle": json.Number("2")},
+		{"event": "channel_connected", "cycle": json.Number("2")},
+	}
+	m := metricsForCase("br-channel", events, map[string]any{"cycles": float64(3)})
+	if metricsInt(m, "cycles_requested") != 3 || metricsInt(m, "cycles_completed") != 2 {
+		t.Fatalf("unexpected channel metrics: %+v", m)
+	}
+	readEvents := []map[string]any{
+		{"event": "att_read_returned", "latency_ms": json.Number("10")},
+		{"event": "att_read_returned", "latency_ms": json.Number("20")},
+		{"event": "att_read_returned", "latency_ms": json.Number("30")},
+		{"event": "summary", "attempted": json.Number("3"), "completed": json.Number("3"), "configured_rate": json.Number("10"), "elapsed_s": json.Number("1.5")},
+	}
+	rm := metricsForCase("ble-read", readEvents, map[string]any{})
+	lat := rm["latency_ms"].(map[string]any)
+	if lat["min"] != 10.0 || lat["avg"] != 20.0 || lat["max"] != 30.0 || math.Abs(lat["p95"].(float64)-30.0) > 0.01 {
+		t.Fatalf("unexpected latency stats: %+v", lat)
+	}
+	if metricsInt(rm, "completed") != 3 {
+		t.Fatalf("unexpected completed: %+v", rm)
+	}
+}
+
+func TestEvidenceManifestLifecycle(t *testing.T) {
+	tmp := t.TempDir()
+	cfg := config.Config{DataDir: filepath.Join(tmp, "data"), EvidenceDir: filepath.Join(tmp, "evidence"), CapturesDir: filepath.Join(tmp, "captures"), RunDir: filepath.Join(tmp, "run")}
+	if err := cfg.EnsureDirs(); err != nil {
+		t.Fatalf("EnsureDirs: %v", err)
+	}
+	m := NewManager(cfg, nil, job.NewManager(10), "test-version")
+	p, err := m.newRunPaths("br-sdp", map[string]any{"target": "AA:BB:CC:DD:EE:FF"}, time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatalf("newRunPaths: %v", err)
+	}
+	res := &TestResult{
+		RunID: p.ID, Case: "br-sdp", Kind: "br-sdp", Title: "SDP", Status: "completed",
+		Target: "AA:BB:CC:DD:EE:FF", Adapter: "hci0", Version: "test-version",
+		StartedAt: time.Now().UTC(), FinishedAt: time.Now().UTC(),
+		Metrics: map[string]any{"attempted": 10, "completed": 10}, Findings: []Finding{{ID: "X", Severity: "pass", Title: "ok"}},
+		Interpretation: []string{"bounded"},
+	}
+	if _, err := m.sealRun(p, res, map[string]any{"case": "br-sdp"}); err != nil {
+		t.Fatalf("sealRun: %v", err)
+	}
+	verify, err := m.VerifyRun(p.ID)
+	if err != nil {
+		t.Fatalf("VerifyRun: %v", err)
+	}
+	if !verify.OK || verify.Checked < 4 {
+		t.Fatalf("expected clean manifest, got %+v", verify)
+	}
+	if _, err := os.Stat(filepath.Join(p.Dir, "report.md")); err != nil {
+		t.Fatalf("report missing: %v", err)
+	}
+	detail, err := m.GetRun(p.ID)
+	if err != nil {
+		t.Fatalf("GetRun: %v", err)
+	}
+	if !detail.ManifestOK {
+		t.Fatalf("expected ManifestOK=true, errors=%v", detail.ManifestErrors)
+	}
+	if detail.Result.Metrics["completed"] != float64(10) {
+		t.Fatalf("expected completed=10 after JSON round-trip, got %#v", detail.Result.Metrics["completed"])
+	}
+	if len(detail.Files) < 5 {
+		t.Fatalf("expected evidence files, got %+v", detail.Files)
+	}
+	runs, err := m.ListRuns()
+	if err != nil || len(runs) != 1 || runs[0].ID != p.ID {
+		t.Fatalf("ListRuns: %v %+v", err, runs)
+	}
+	if runs[0].Security != "pass" {
+		t.Fatalf("completed run with pass finding should grade pass, got %s", runs[0].Security)
+	}
+	// A failed run with no structured findings must not be listed as a clean pass.
+	res.Status = "failed"
+	res.Findings = nil
+	if _, err := m.sealRun(p, res, map[string]any{"case": "br-sdp"}); err != nil {
+		t.Fatal(err)
+	}
+	runs, _ = m.ListRuns()
+	if len(runs) != 1 || runs[0].Security != "warn" {
+		t.Fatalf("failed run should grade warn, got %+v", runs)
+	}
+	// Tamper with result.json and confirm verification catches it.
+	if err := os.WriteFile(filepath.Join(p.Dir, "result.json"), []byte("{\"tampered\":true}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	verify, _ = m.VerifyRun(p.ID)
+	if verify.OK || len(verify.Errors) == 0 {
+		t.Fatalf("expected tamper detection, got %+v", verify)
+	}
+	if err := m.DeleteRun(p.ID); err != nil {
+		t.Fatalf("DeleteRun: %v", err)
+	}
+	if _, err := m.GetRun(p.ID); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected not exist after delete, got %v", err)
+	}
+}
+
+func TestLeaseConflict(t *testing.T) {
+	m := NewManager(config.Config{}, nil, job.NewManager(10), "test")
+	if err := m.AcquireLease("hci0", "job-1", "scan", "扫描"); err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+	err := m.AcquireLease("hci0", "job-2", "br-sdp", "SDP")
+	var conflict *ConflictError
+	if !errors.As(err, &conflict) || conflict.Lease == nil || conflict.Lease.JobID != "job-1" {
+		t.Fatalf("expected conflict, got %v", err)
+	}
+	m.UpdateLeaseJob("hci0", "job-1", "real-job")
+	lease := m.leaseFor("hci0")
+	if lease == nil || lease.JobID != "real-job" {
+		t.Fatalf("expected updated lease job id, got %+v", lease)
+	}
+	m.ReleaseLease("hci0", "job-1")
+	if m.leaseFor("hci0") == nil {
+		t.Fatal("release by old token should not release updated lease")
+	}
+	m.ReleaseLease("hci0", "")
+	if m.leaseFor("hci0") != nil {
+		t.Fatal("unconditional release failed")
+	}
+}
+
+func TestFixtureRequestNormalize(t *testing.T) {
+	req := FixtureRequest{}
+	if err := req.Normalize("hci3"); err != nil {
+		t.Fatalf("default fixture request: %v", err)
+	}
+	if req.Adapter != "hci3" || req.Name != FixtureDefaultName {
+		t.Fatalf("unexpected defaults: %+v", req)
+	}
+	bad := []FixtureRequest{
+		{Adapter: "x0", Name: "BTFixture"},
+		{Adapter: "hci3", Name: strings.Repeat("a", 21)},
+		{Adapter: "hci3", Name: "bad\tname"},
+		{Adapter: "hci3", Name: "中文名"},
+	}
+	for _, item := range bad {
+		if err := item.Normalize("hci3"); err == nil {
+			t.Fatalf("expected validation error for %+v", item)
+		}
+	}
+	good := FixtureRequest{Adapter: "hci3", Name: "BTFIX-01"}
+	if err := good.Normalize("hci0"); err != nil {
+		t.Fatalf("explicit adapter: %v", err)
+	}
+	if good.Adapter != "hci3" || good.Name != "BTFIX-01" {
+		t.Fatalf("unexpected normalized request: %+v", good)
+	}
+}
+
+func TestLastScanPersistence(t *testing.T) {
+	tmp := t.TempDir()
+	cfg := config.Config{DataDir: tmp, EvidenceDir: filepath.Join(tmp, "evidence"), RunDir: filepath.Join(tmp, "run"), CapturesDir: filepath.Join(tmp, "captures")}
+	if err := cfg.EnsureDirs(); err != nil {
+		t.Fatal(err)
+	}
+	m := NewManager(cfg, nil, job.NewManager(10), "test")
+	res := &ScanResult{
+		Adapter: "hci0", Transport: "both", ScannedAt: time.Now().UTC(),
+		Devices: []Device{{Address: "AA:BB:CC:DD:EE:FF", DisplayName: "Test", Transport: "le"}},
+		Summary: ScanSummary{Total: 1, LE: 1},
+	}
+	m.storeLastScan(res)
+	m2 := NewManager(cfg, nil, job.NewManager(10), "test")
+	got := m2.LastScan()
+	if got.Adapter != "hci0" || len(got.Devices) != 1 || got.Summary.Total != 1 {
+		t.Fatalf("persisted scan mismatch: %+v", got)
+	}
+}
+
+func TestBtmgmtParseAndCapabilities(t *testing.T) {
+	raw := `Index list with 3 items
+hci2:	Primary controller
+	addr 00:00:00:00:00:00 version 13 manufacturer 1521 class 0x000000
+	supported settings: powered connectable discoverable bondable le advertising secure-conn static-addr
+	current settings: powered le secure-conn static-addr
+hci1:	Primary controller
+	addr AA:BB:CC:DD:EE:02 version 6 manufacturer 10 class 0x6c0104
+	supported settings: powered connectable discoverable bondable ssp br/edr le advertising secure-conn
+	current settings: powered ssp br/edr le secure-conn
+hci0:	Primary controller
+	addr AA:BB:CC:DD:EE:01 version 12 manufacturer 93 class 0x6c0104
+	supported settings: powered connectable discoverable bondable ssp br/edr le advertising secure-conn
+	current settings: powered ssp br/edr le secure-conn
+`
+	mgmt := parseBtmgmtInfo(raw)
+	if len(mgmt) != 3 {
+		t.Fatalf("expected 3 adapters in btmgmt output, got %d", len(mgmt))
+	}
+	a0 := Adapter{ID: "hci0", Address: "AA:BB:CC:DD:EE:01", Version: 12, Manufacturer: 93, Powered: true, Roles: []string{"central", "peripheral"}}
+	a1 := Adapter{ID: "hci1", Address: "AA:BB:CC:DD:EE:02", Version: 6, Manufacturer: 10, Powered: true, Roles: []string{"central", "peripheral"}}
+	a2 := Adapter{ID: "hci2", Address: "AA:BB:CC:DD:EE:03", Version: 13, Manufacturer: 1521, Powered: true, Roles: []string{"central", "peripheral"}, USB: &USBInfo{VID: "2fe3", PID: "000b", Manufacturer: "ZEPHYR"}}
+	m0, m1, m2 := mgmt["hci0"], mgmt["hci1"], mgmt["hci2"]
+	classifyAdapter(&a0, &m0)
+	classifyAdapter(&a1, &m1)
+	classifyAdapter(&a2, &m2)
+
+	if a0.TransportMode != "dual" || a0.DetectedRole != "dual-primary" || !a0.SupportsBREDR || !a0.SupportsLE {
+		t.Fatalf("unexpected hci0 classification: %+v", a0)
+	}
+	if a1.TransportMode != "dual" || a1.DetectedRole != "bredr-workhorse" {
+		t.Fatalf("unexpected hci1 classification: %+v", a1)
+	}
+	if a2.TransportMode != "ble-only" || a2.SupportsBREDR || !a2.SupportsLE || a2.DetectedRole != "ble-fixture-host" {
+		t.Fatalf("unexpected hci2 classification: %+v", a2)
+	}
+
+	// Full lab topology: dual-mode + dedicated BLE-only nRF52840.
+	full := EvaluateCapabilities([]Adapter{a0, a1, a2}, "", true, "", true, "", map[string]bool{"sdptool": true, "l2ping": true})
+	if full.Topology != "dual-plus-fixture" || full.FixtureHost != "hci2" || full.PrimaryBLE != "hci0" || full.PrimaryBR != "hci0" {
+		t.Fatalf("unexpected full topology: %+v", full)
+	}
+	if !full.Features["br-sdp"].Available || !full.Features["ble-fixture-loopback"].Available || !full.Features["hci-capture"].Available {
+		t.Fatalf("expected all features ready in full topology: %+v", full.Features)
+	}
+
+	// BLE-only topology: BR/EDR tests must be unavailable.
+	bleOnly := EvaluateCapabilities([]Adapter{a2}, "", false, "no btmon", true, "", map[string]bool{"sdptool": true, "l2ping": true})
+	if bleOnly.Topology != "ble-only" || bleOnly.Features["br-sdp"].Available || bleOnly.Features["l2ping"].Available || !bleOnly.Features["ble-read"].Available {
+		t.Fatalf("unexpected ble-only topology: %+v", bleOnly)
+	}
+	if bleOnly.Features["ble-fixture-loopback"].Status != "degraded" || bleOnly.Features["hci-capture"].Status != "degraded" {
+		t.Fatalf("expected degraded loopback and capture: %+v", bleOnly.Features)
+	}
+
+	// Single dual-mode topology: serial OK, fixture loopback degraded.
+	single := EvaluateCapabilities([]Adapter{a0}, "", true, "", true, "", nil)
+	if single.Topology != "single-dual" || !single.Features["br-sdp"].Available || single.Features["ble-fixture-loopback"].Status != "degraded" {
+		t.Fatalf("unexpected single-dual topology: %+v", single)
+	}
+
+	// Zero adapters: everything RF unavailable.
+	empty := EvaluateCapabilities(nil, "", false, "", false, "missing", nil)
+	if empty.Topology != "none" || empty.Features["br-sdp"].Available || empty.Features["ble-read"].Available || empty.Features["ble-fixture"].Available {
+		t.Fatalf("unexpected empty topology: %+v", empty)
+	}
+}
+
+func TestBRSDPRejectsBLEOnlyAdapter(t *testing.T) {
+	cfg := config.Config{
+		DataDir: t.TempDir(), RunDir: t.TempDir(),
+		CapturesDir: t.TempDir(), EvidenceDir: t.TempDir(),
+		HelperPath:   filepath.Join(t.TempDir(), "helper.py"),
+		HelperPython: filepath.Join(t.TempDir(), "python"),
+	}
+	_ = os.WriteFile(cfg.HelperPath, []byte("#!/bin/sh\n"), 0o755)
+	_ = os.WriteFile(cfg.HelperPython, []byte("#!/bin/sh\n"), 0o755)
+	runner := &testutil.FakeRunner{
+		Handler: func(name string, args []string) (sysop.Result, error) {
+			if name == "btmgmt" {
+				return sysop.Result{ExitCode: 0, Combined: "hci2:\n\tsupported settings: powered le advertising\n"}, nil
+			}
+			return sysop.Result{
+				ExitCode: 0,
+				Stdout:   `{"ok":true,"adapters":[{"id":"hci2","path":"/org/bluez/hci2","address":"AA:BB:CC:DD:EE:03","class":"0x00000000","powered":true,"version":13,"manufacturer":1521,"roles":["central","peripheral"]}]}`,
+			}, nil
+		},
+	}
+	m := NewManager(cfg, runner, nil, "test")
+	_, err := m.StartBRSDP(context.Background(), BrSDPRequest{Adapter: "hci2", Target: "AA:BB:CC:DD:EE:99"})
+	var ve *ValidationError
+	if !errors.As(err, &ve) {
+		t.Fatalf("expected ValidationError for BLE-only adapter on BR/EDR test, got %v", err)
+	}
+}
+
+func TestParseSDPXMLUint16AndUint8(t *testing.T) {
+	sample := `<?xml version="1.0"?><records><record>
+<attribute id="0x0001"><sequence><uuid value="00001101-0000-1000-8000-00805f9b34fb"/></sequence></attribute>
+<attribute id="0x0004"><sequence>
+  <sequence><uuid value="0x0100"/><uint16 value="0x0019"/></sequence>
+  <sequence><uuid value="0x0003"/><uint8 value="4"/></sequence>
+</sequence></attribute>
+</record></records>`
+	svcs, err := parseSDPXML(sample)
+	if err != nil || len(svcs) != 1 {
+		t.Fatalf("parseSDPXML failed: err=%v svcs=%+v", err, svcs)
+	}
+	if svcs[0].PSM == nil || *svcs[0].PSM != 0x0019 {
+		t.Fatalf("expected uint16 PSM=25, got %v", svcs[0].PSM)
+	}
+	if svcs[0].RFCOMMChannel == nil || *svcs[0].RFCOMMChannel != 4 {
+		t.Fatalf("expected uint8 RFCOMM=4, got %v", svcs[0].RFCOMMChannel)
+	}
+	if len(svcs[0].Classes) != 1 || svcs[0].Classes[0].UUID16 != 0x1101 {
+		t.Fatalf("expected hyphenated base UUID parsed to 0x1101, got %+v", svcs[0].Classes)
+	}
+}
+
+func TestCasesCatalogHasCategoryMetadata(t *testing.T) {
+	for id, tc := range Cases {
+		if tc.Category == "" || tc.CategoryZH == "" || tc.CategoryEN == "" || tc.PurposeZH == "" || tc.PurposeEN == "" {
+			t.Fatalf("case %s missing category/purpose metadata: %+v", id, tc)
+		}
+	}
+	if !Cases["br-sdp"].IsDoS || !Cases["ble-write-command"].IsDoS || Cases["gatt-audit"].IsDoS {
+		t.Fatalf("unexpected IsDoS flags in Cases catalog")
+	}
+}
+
+func TestExternalOnlyLocationClassification(t *testing.T) {
+	if got := classifyLocationFromSysfs(true, "fixed"); got != "internal" {
+		t.Fatalf("fixed USB should be internal, got %s", got)
+	}
+	if got := classifyLocationFromSysfs(true, "removable"); got != "external" {
+		t.Fatalf("removable USB should be external, got %s", got)
+	}
+	if got := classifyLocationFromSysfs(true, "unknown"); got != "unknown" {
+		t.Fatalf("unknown USB removable should be unknown, got %s", got)
+	}
+	if got := classifyLocationFromSysfs(false, ""); got != "internal" {
+		t.Fatalf("non-USB device should be internal, got %s", got)
+	}
+	caps := EvaluateCapabilities(nil, "", false, "", true, "", nil)
+	applyExternalOnlySummary(&caps, true, 0, 1)
+	if !caps.ExternalOnly || caps.IgnoredInternalCount != 1 || !strings.Contains(caps.SummaryZH, "内置") {
+		t.Fatalf("unexpected external-only summary: %+v", caps)
+	}
+}

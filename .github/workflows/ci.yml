@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-test:
+    name: Build and test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+          cache: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install frontend dependencies
+        working-directory: web
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund
+          fi
+
+      - name: Build frontend
+        working-directory: web
+        run: npm run build
+
+      - name: Embed frontend
+        run: |
+          mkdir -p internal/webui/dist
+          find internal/webui/dist -mindepth 1 ! -name .gitkeep -delete
+          cp -r web/dist/. internal/webui/dist/
+
+      - name: Check formatting
+        run: test -z "$(gofmt -l cmd internal version.go)"
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test -race -count=1 ./...
+
+      - name: Build server
+        run: go build -trimpath -ldflags "-s -w" -o bin/bluetooth-test-tool ./cmd/server

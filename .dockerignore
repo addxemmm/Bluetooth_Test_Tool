@@ -1,0 +1,11 @@
+.git
+.github
+web/node_modules
+web/dist
+bin
+data
+runs
+*.btsnoop
+.env
+.env.*
+!.env.example
