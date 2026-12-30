@@ -289,6 +289,21 @@ function onKeydown(e) {
   if (e.key === 'Escape' && selected.value) closeDetail()
 }
 
+function followInSniffer(dev) {
+  if (!dev || !dev.address) return
+  setTarget(dev, 'le')
+  closeDetail()
+  router.push({
+    path: '/capture',
+    query: {
+      tab: 'ota',
+      target: dev.address,
+      addr_type: dev.address_type === 'random' ? 'random' : 'public',
+      label: deviceDisplayName(dev),
+    },
+  })
+}
+
 onMounted(async () => {
   applyRouteSelection()
   pickDefaultAdapter()
@@ -480,6 +495,16 @@ onUnmounted(() => {
                     >
                       <AppIcon name="ble" :size="14" />
                     </button>
+                    <button
+                      v-if="deviceTransports(dev).le && (store.sniffers || []).length > 0"
+                      class="icon-button tiny"
+                      type="button"
+                      :title="L('用空口 Sniffer 跟踪抓包', 'Follow with OTA Sniffer')"
+                      :aria-label="L('用空口 Sniffer 跟踪抓包', 'Follow with OTA Sniffer')"
+                      @click.stop="followInSniffer(dev)"
+                    >
+                      <AppIcon name="radio" :size="14" />
+                    </button>
                     <button class="button secondary tiny" type="button" @click.stop="openDevice(dev)">
                       <AppIcon name="eye" :size="13" />{{ L('详情', 'Details') }}
                     </button>
@@ -545,6 +570,14 @@ onUnmounted(() => {
                   @click="useAsTarget(selected, 'le')"
                 >
                   <AppIcon name="ble" :size="14" />{{ L('BLE 测试', 'BLE tests') }}
+                </button>
+                <button
+                  v-if="selectedTransports.le && (store.sniffers || []).length > 0"
+                  class="button secondary small"
+                  type="button"
+                  @click="followInSniffer(selected)"
+                >
+                  <AppIcon name="radio" :size="14" />{{ L('空口跟踪抓包', 'OTA Sniffer follow') }}
                 </button>
                 <button class="button secondary small" type="button" @click="copyAddress(selected.address)">
                   <AppIcon name="copy" :size="14" />{{ L('复制地址', 'Copy address') }}

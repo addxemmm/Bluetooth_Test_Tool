@@ -34,6 +34,8 @@ const externalBreakdown = computed(() => {
 const recommended = computed(() => store.recommendedAdapter || (data.value && data.value.recommended_adapter) || '')
 const caps = computed(() => (store.capabilities && store.capabilities.features ? store.capabilities : (data.value && data.value.capabilities && data.value.capabilities.features ? data.value.capabilities : null)))
 const recommendations = computed(() => (caps.value && Array.isArray(caps.value.recommendations) ? caps.value.recommendations : []))
+const matrixExpanded = ref(false)
+const matrixFilter = ref('all') // 'all' | 'ready' | 'degraded' | 'unavailable'
 const capabilityOrder = [
   'br-sdp', 'br-channel', 'l2ping',
   'ble-read', 'ble-cycle', 'ble-write-command', 'ble-write', 'gatt-audit',
@@ -44,6 +46,39 @@ const featureRows = computed(() => {
   if (!feats) return []
   return capabilityOrder.map((id) => feats[id]).filter(Boolean)
 })
+const matrixStats = computed(() => {
+  let ready = 0
+  let degraded = 0
+  let unavailable = 0
+  for (const f of featureRows.value) {
+    if (f.status === 'ready') ready++
+    else if (f.status === 'degraded') degraded++
+    else unavailable++
+  }
+  return { total: featureRows.value.length, ready, degraded, unavailable }
+})
+const filteredFeatureRows = computed(() => {
+  if (matrixFilter.value === 'all') return featureRows.value
+  if (matrixFilter.value === 'ready') return featureRows.value.filter((f) => f.status === 'ready')
+  if (matrixFilter.value === 'degraded') return featureRows.value.filter((f) => f.status === 'degraded')
+  return featureRows.value.filter((f) => f.status !== 'ready' && f.status !== 'degraded')
+})
+
+function featureRoute(f) {
+  if (!f || !f.id) return null
+  const id = f.id
+  const adapter = f.recommended_adapter && f.available ? f.recommended_adapter : undefined
+  if (id === 'br-sdp' || id === 'br-channel' || id === 'l2ping') {
+    return { path: '/br', query: { case: id, adapter } }
+  }
+  if (id === 'ble-read' || id === 'ble-cycle' || id === 'ble-write-command' || id === 'ble-write' || id === 'gatt-audit') {
+    return { path: '/ble', query: { case: id, adapter } }
+  }
+  if (id === 'ble-fixture' || id === 'ble-fixture-loopback') return { path: '/fixture' }
+  if (id === 'scan-both') return { path: '/scan', query: { transport: 'both', adapter } }
+  if (id === 'hci-capture') return { path: '/capture' }
+  return null
+}
 const availableTools = computed(() => (data.value && Array.isArray(data.value.tools) ? data.value.tools.filter((t) => t.available).length : 0))
 const totalTools = computed(() => (data.value && Array.isArray(data.value.tools) ? data.value.tools.length : 0))
 const scanDevices = computed(() => (store.lastScan && store.lastScan.devices ? store.lastScan.devices.length : 0))
@@ -130,18 +165,6 @@ function adapterIcon(adapter) {
   if (adapter.transport_mode === 'bredr-only') return 'br'
   return 'bluetooth'
 }
-
-const quickLinks = [
-  { to: '/workflow', icon: 'activity', zh: '图形化操作与验证流程', en: 'Graphical operation & verification workflow' },
-  { to: '/scan', icon: 'scan', zh: '扫描周围 BLE / BR/EDR 设备并识别', en: 'Scan nearby BLE / BR/EDR devices' },
-  { to: '/br', icon: 'br', zh: 'BR/EDR SDP、L2CAP 生命周期与 l2ping', en: 'BR/EDR SDP, L2CAP lifecycle and l2ping' },
-  { to: '/ble', icon: 'ble', zh: 'BLE GATT 读取、写入、连接周期与审计', en: 'BLE GATT read, write, cycle and audit' },
-  { to: '/capture', icon: 'capture', zh: '分析 .btsnoop HCI 抓包', en: 'Analyze .btsnoop HCI captures' },
-  { to: '/runs', icon: 'shield', zh: '查看证据运行记录与报告', en: 'Browse evidence runs and reports' },
-  { to: '/jobs', icon: 'jobs', zh: '查看后台任务日志与结果', en: 'Inspect background job logs and results' },
-  { to: '/system', icon: 'system', zh: '系统环境、工具链与能力状态', en: 'System, toolchain and capabilities' },
-  { to: '/hardware', icon: 'hardware', zh: 'USB 适配器角色与直通指南', en: 'USB adapter roles and passthrough guide' },
-]
 
 async function load() {
   loading.value = true
@@ -245,6 +268,14 @@ onMounted(load)
               <AppIcon name="jobs" :size="14" />
               <span><strong>{{ store.runningJobs.length }}</strong> {{ L('个任务运行中', 'running jobs') }}</span>
             </span>
+            <router-link v-if="store.snifferRunning" class="hero-status-item" :to="{ path: '/capture', query: { tab: 'ota' } }">
+              <AppIcon name="radio" :size="14" />
+              <span>{{ L('空口抓包', 'OTA Sniffer') }} <strong>{{ store.snifferPackets }}</strong> {{ L('帧', 'frames') }}</span>
+            </router-link>
+            <router-link v-if="store.fixtureRunning" class="hero-status-item" to="/fixture">
+              <AppIcon name="gatt" :size="14" />
+              <span>Fixture <strong class="mono">{{ store.fixtureAdapter || 'ON' }}</strong></span>
+            </router-link>
           </div>
           <div class="hero-badges">
             <span class="badge info">v{{ data.version }}</span>
@@ -608,68 +639,80 @@ onMounted(load)
         </div>
       </div>
 
-      <div class="card card-pad mb">
-        <div class="card-head">
-          <div>
-            <h2>{{ L('快速入口', 'Quick actions') }}</h2>
-            <p>{{ L('常用测试流程', 'Common test workflows') }}</p>
-          </div>
-        </div>
-        <div class="quick-links quick-links-grid">
-          <router-link v-for="link in quickLinks" :key="link.to" class="quick-link" :to="link.to">
-            <span class="row gap-sm">
-              <AppIcon :name="link.icon" :size="15" />
-              <span>{{ L(link.zh, link.en) }}</span>
-            </span>
-            <AppIcon class="quick-arrow" name="chevron-right" :size="15" />
-          </router-link>
-        </div>
-      </div>
-
       <div v-if="caps && featureRows.length" class="card card-pad mb">
         <div class="card-head">
           <div>
             <h2>{{ L('主动硬件检测与功能可用性矩阵', 'Detected Hardware &amp; Feature Availability') }}</h2>
             <p>{{ L(caps.summary_zh || '', caps.summary_en || '') }}</p>
           </div>
-          <div class="row gap-sm">
-            <span v-if="caps.primary_br" class="chip mono">BR: {{ caps.primary_br }}</span>
-            <span v-if="caps.primary_ble" class="chip mono">BLE: {{ caps.primary_ble }}</span>
-            <span v-if="caps.fixture_host" class="chip mono">Fixture: {{ caps.fixture_host }}</span>
+          <div class="row gap-sm wrap">
+            <span class="badge success">{{ matrixStats.ready }} {{ L('就绪', 'ready') }}</span>
+            <span v-if="matrixStats.degraded" class="badge warning">{{ matrixStats.degraded }} {{ L('受限', 'degraded') }}</span>
+            <span v-if="matrixStats.unavailable" class="badge danger">{{ matrixStats.unavailable }} {{ L('不可用', 'unavailable') }}</span>
+            <button class="button secondary tiny" type="button" @click="matrixExpanded = !matrixExpanded">
+              <AppIcon :name="matrixExpanded ? 'chevron-up' : 'chevron-down'" :size="13" />
+              {{ matrixExpanded ? L('收起矩阵', 'Collapse') : L(`展开完整矩阵 (${matrixStats.total})`, `Show matrix (${matrixStats.total})`) }}
+            </button>
           </div>
         </div>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>{{ L('测试项目 / 功能', 'Test / Feature') }}</th>
-                <th>{{ L('类型（是否 DoS）', 'Type (DoS?)') }}</th>
-                <th>{{ L('传输层', 'Transport') }}</th>
-                <th>{{ L('可用性', 'Availability') }}</th>
-                <th>{{ L('推荐适配器 / 说明', 'Adapter / Notes') }}</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="f in featureRows" :key="f.id">
-                <td>
-                  <span class="table-primary">{{ L(f.title_zh, f.title_en) }}</span>
-                  <span class="table-secondary mono">{{ f.id }}</span>
-                </td>
-                <td>
-                  <span class="badge" :class="testCategoryClass(f.category, f.is_dos)">{{ L(f.category_zh, f.category_en) }}</span>
-                </td>
-                <td class="small mono">{{ f.transport }}</td>
-                <td>
-                  <span class="badge" :class="statusClass(f.status)">{{ statusLabel(f.status) }}</span>
-                </td>
-                <td class="small muted">
-                  <span v-if="f.recommended_adapter && f.available" class="mono">{{ f.recommended_adapter }}</span>
-                  <span v-if="f.reason_zh || f.reason_en"><template v-if="f.recommended_adapter && f.available"> · </template>{{ L(f.reason_zh || '', f.reason_en || '') }}</span>
-                  <span v-else-if="!f.recommended_adapter">—</span>
-                </td>
-              </tr>
-            </tbody>
-          </table>
+        <template v-if="matrixExpanded">
+          <div class="row between gap-sm wrap mb">
+            <div class="choice-group">
+              <button class="choice" :class="{ active: matrixFilter === 'all' }" type="button" @click="matrixFilter = 'all'">{{ L('全部', 'All') }} ({{ matrixStats.total }})</button>
+              <button class="choice" :class="{ active: matrixFilter === 'ready' }" type="button" @click="matrixFilter = 'ready'">{{ L('就绪', 'Ready') }} ({{ matrixStats.ready }})</button>
+              <button v-if="matrixStats.degraded" class="choice" :class="{ active: matrixFilter === 'degraded' }" type="button" @click="matrixFilter = 'degraded'">{{ L('受限', 'Degraded') }} ({{ matrixStats.degraded }})</button>
+              <button v-if="matrixStats.unavailable" class="choice" :class="{ active: matrixFilter === 'unavailable' }" type="button" @click="matrixFilter = 'unavailable'">{{ L('不可用', 'Unavailable') }} ({{ matrixStats.unavailable }})</button>
+            </div>
+            <div class="row gap-sm">
+              <span v-if="caps.primary_br" class="chip mono">BR: {{ caps.primary_br }}</span>
+              <span v-if="caps.primary_ble" class="chip mono">BLE: {{ caps.primary_ble }}</span>
+              <span v-if="caps.fixture_host" class="chip mono">Fixture: {{ caps.fixture_host }}</span>
+            </div>
+          </div>
+          <div v-if="filteredFeatureRows.length" class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>{{ L('测试项目 / 功能', 'Test / Feature') }}</th>
+                  <th>{{ L('类型（是否 DoS）', 'Type (DoS?)') }}</th>
+                  <th>{{ L('传输层', 'Transport') }}</th>
+                  <th>{{ L('可用性', 'Availability') }}</th>
+                  <th>{{ L('推荐适配器 / 说明', 'Adapter / Notes') }}</th>
+                  <th class="table-actions">{{ L('入口', 'Open') }}</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="f in filteredFeatureRows" :key="f.id">
+                  <td>
+                    <span class="table-primary">{{ L(f.title_zh, f.title_en) }}</span>
+                    <span class="table-secondary mono">{{ f.id }}</span>
+                  </td>
+                  <td>
+                    <span class="badge" :class="testCategoryClass(f.category, f.is_dos)">{{ L(f.category_zh, f.category_en) }}</span>
+                  </td>
+                  <td class="small mono">{{ f.transport }}</td>
+                  <td>
+                    <span class="badge" :class="statusClass(f.status)">{{ statusLabel(f.status) }}</span>
+                  </td>
+                  <td class="small muted">
+                    <span v-if="f.recommended_adapter && f.available" class="mono">{{ f.recommended_adapter }}</span>
+                    <span v-if="f.reason_zh || f.reason_en"><template v-if="f.recommended_adapter && f.available"> · </template>{{ L(f.reason_zh || '', f.reason_en || '') }}</span>
+                    <span v-else-if="!f.recommended_adapter">—</span>
+                  </td>
+                  <td class="table-actions">
+                    <router-link v-if="f.available && featureRoute(f)" class="button secondary tiny" :to="featureRoute(f)">{{ L('前往', 'Open') }}</router-link>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div v-else class="empty compact">{{ L('当前筛选下没有测试项目。', 'No features match this filter.') }}</div>
+        </template>
+        <div v-else class="row gap-sm wrap small muted">
+          <span v-if="caps.primary_br" class="chip mono">BR: {{ caps.primary_br }}</span>
+          <span v-if="caps.primary_ble" class="chip mono">BLE: {{ caps.primary_ble }}</span>
+          <span v-if="caps.fixture_host" class="chip mono">Fixture: {{ caps.fixture_host }}</span>
+          <span>{{ L('点击右上角“展开完整矩阵”查看每项测试的 DoS 属性、硬件要求与快捷入口。', 'Expand to inspect DoS tags, hardware requirements and quick links.') }}</span>
         </div>
       </div>
 

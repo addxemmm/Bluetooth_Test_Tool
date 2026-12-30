@@ -8,6 +8,8 @@ import { store, setTarget, exportJson, exportCsv } from '../store.js'
 import { formatBytes, fmtTime, MAC_RE } from '../format.js'
 import FileDropzone from '../components/FileDropzone.vue'
 import FindingsList from '../components/FindingsList.vue'
+import ConfirmModal from '../components/ConfirmModal.vue'
+import TargetQuickPick from '../components/TargetQuickPick.vue'
 import AppIcon from '../components/AppIcon.vue'
 
 const route = useRoute()
@@ -142,9 +144,15 @@ const otaUploadFile = ref(null)
 const otaError = ref('')
 const otaResult = ref(null)
 const otaSourceLabel = ref('')
+const otaResultRef = ref(null)
+
+// Delete confirmation modal state
+const deleteCaptureId = ref('')
+const deleteCaptureBusy = ref(false)
 
 // Historical .pcap data viewer state
 const histCaptureId = ref('')
+const histViewerRef = ref(null)
 const histLoading = ref(false)
 const histError = ref('')
 const histData = ref(null)
@@ -230,6 +238,49 @@ const otaCrcRate = computed(() => {
   if (!total) return '—'
   return `${Math.round(((Number(r.crc_ok) || 0) * 1000) / total) / 10}%`
 })
+
+const analyzedCaptureId = computed(() => {
+  const label = String(otaSourceLabel.value || '')
+  if (!label.endsWith('.pcap')) return ''
+  const id = label.slice(0, -5)
+  return otaCaptures.value.some((c) => c && c.id === id) ? id : ''
+})
+
+const hasActiveLiveFilters = computed(() => (
+  !liveFilters.hideCrcErr ||
+  liveFilters.hideUnnamed ||
+  liveFilters.category !== 'all' ||
+  Number(liveFilters.minRssi) !== 0 ||
+  liveFilters.query.trim() !== ''
+))
+
+const hasActiveHistFilters = computed(() => (
+  !histFilters.hideCrcErr ||
+  !histFilters.dedup ||
+  histFilters.hideUnnamed ||
+  histFilters.category !== 'all' ||
+  Number(histFilters.minRssi) !== 0 ||
+  histFilters.query.trim() !== ''
+))
+
+function resetLiveFilters() {
+  liveFilters.hideCrcErr = true
+  liveFilters.hideUnnamed = false
+  liveFilters.category = 'all'
+  liveFilters.minRssi = 0
+  liveFilters.query = ''
+  fetchLiveFeed(true)
+}
+
+function resetHistFilters() {
+  histFilters.hideCrcErr = true
+  histFilters.dedup = true
+  histFilters.hideUnnamed = false
+  histFilters.category = 'all'
+  histFilters.minRssi = 0
+  histFilters.query = ''
+  if (histCaptureId.value) loadHistPackets(histCaptureId.value, true)
+}
 
 const otaTables = computed(() => {
   const r = otaResult.value
@@ -475,7 +526,7 @@ async function stopSnifferCapture() {
   }
 }
 
-async function analyzeOtaById(id) {
+async function analyzeOtaById(id, scroll = true) {
   if (!id || otaAnalyzing.value) return
   otaAnalyzing.value = true
   otaError.value = ''
@@ -484,6 +535,12 @@ async function analyzeOtaById(id) {
     otaResult.value = res
     otaSourceLabel.value = `${id}.pcap`
     toast(L('空口抓包深度分析完成', 'OTA analysis complete'))
+    if (scroll) {
+      await nextTick()
+      if (otaResultRef.value && typeof otaResultRef.value.scrollIntoView === 'function') {
+        otaResultRef.value.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      }
+    }
   } catch (err) {
     otaError.value = err.message || String(err)
     toastError(err)
@@ -538,11 +595,28 @@ async function loadHistPackets(id = histCaptureId.value, resetOffset = false) {
   }
 }
 
-function openHistCapture(id) {
+async function openHistCapture(id) {
   histViewTab.value = 'packets'
   histFilters.offset = 0
   histSelectedFrame.value = null
-  loadHistPackets(id, true)
+  const loadPromise = loadHistPackets(id, true)
+  await nextTick()
+  if (histViewerRef.value && typeof histViewerRef.value.scrollIntoView === 'function') {
+    histViewerRef.value.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
+  await loadPromise
+}
+
+function prevHistPage() {
+  if (histLoading.value || histFilters.offset <= 0) return
+  histFilters.offset = Math.max(0, histFilters.offset - histFilters.limit)
+  loadHistPackets(histCaptureId.value, false)
+}
+
+function nextHistPage() {
+  if (histLoading.value || !histData.value || !histData.value.has_more) return
+  histFilters.offset += histFilters.limit
+  loadHistPackets(histCaptureId.value, false)
 }
 
 function closeHistCapture() {
@@ -618,7 +692,15 @@ watch(() => histFilters.query, () => {
   histSearchTimer = setTimeout(() => loadHistPackets(histCaptureId.value, true), 200)
 })
 
-async function removeOtaCapture(id) {
+function askRemoveOtaCapture(id) {
+  if (!id) return
+  deleteCaptureId.value = id
+}
+
+async function confirmDeleteCapture() {
+  const id = deleteCaptureId.value
+  if (!id || deleteCaptureBusy.value) return
+  deleteCaptureBusy.value = true
   try {
     await api.deleteOtaCapture(id)
     await loadOtaCaptures()
@@ -629,9 +711,32 @@ async function removeOtaCapture(id) {
     if (histCaptureId.value === id) {
       closeHistCapture()
     }
+    deleteCaptureId.value = ''
     toast(L('已删除空口抓包文件', 'Deleted OTA capture'))
   } catch (err) {
     toastError(err)
+  } finally {
+    deleteCaptureBusy.value = false
+  }
+}
+
+function onPickOtaTarget(dev) {
+  if (!dev) return
+  otaForm.addrType = dev.address_type === 'random' ? 'random' : 'public'
+  if (dev.name && !otaForm.label) otaForm.label = dev.name
+}
+
+function applyOtaRouteQuery() {
+  const tab = route.query.tab ? String(route.query.tab) : ''
+  if (tab === 'ota' || tab === 'btsnoop') activeTab.value = tab
+  const target = route.query.target ? String(route.query.target).trim() : ''
+  if (target) {
+    activeTab.value = 'ota'
+    otaForm.mode = 'follow'
+    otaForm.target = target
+    if (route.query.addr_type === 'random') otaForm.addrType = 'random'
+    else if (route.query.addr_type === 'public') otaForm.addrType = 'public'
+    if (route.query.label) otaForm.label = String(route.query.label)
   }
 }
 
@@ -690,20 +795,22 @@ function stopSnifferPolling() {
   }
 }
 
-watch(() => route.query.tab, (tab) => {
-  if (tab === 'ota' || tab === 'btsnoop') activeTab.value = tab
-})
+watch(() => route.query, () => {
+  if (snifferRunning.value && route.query.target) return
+  applyOtaRouteQuery()
+}, { deep: true })
 
 onMounted(async () => {
   if (route.query.run_id) {
     activeTab.value = 'btsnoop'
   } else if (route.query.tab === 'btsnoop') {
     activeTab.value = 'btsnoop'
-  } else if (route.query.tab === 'ota' || (store.sniffers && store.sniffers.length > 0)) {
+  } else if (route.query.tab === 'ota' || route.query.target || (store.sniffers && store.sniffers.length > 0)) {
     activeTab.value = 'ota'
   } else {
     activeTab.value = 'btsnoop'
   }
+  applyOtaRouteQuery()
 
   const wanted = route.query.run_id ? String(route.query.run_id) : ''
   if (wanted) selectedRunId.value = wanted
@@ -792,6 +899,7 @@ onUnmounted(stopSnifferPolling)
               <input v-model="otaForm.target" class="mono grow" placeholder="AA:BB:CC:DD:EE:FF" :disabled="snifferRunning" />
               <button v-if="store.target && store.target.address" class="button secondary tiny" type="button" :disabled="snifferRunning" @click="useCurrentTargetForOta">{{ L('填入目标', 'Use target') }}</button>
             </div>
+            <TargetQuickPick v-model="otaForm.target" transport="le" :disabled="snifferRunning" @select="onPickOtaTarget" />
             <small v-if="snifferTargetError" class="field-hint warn">{{ snifferTargetError }}</small>
           </label>
           <label v-if="otaForm.mode === 'follow'" class="field">
@@ -929,6 +1037,7 @@ onUnmounted(stopSnifferPolling)
             class="search-input"
             :placeholder="L('过滤 MAC / 设备名 / 厂商 / ATT / 载荷...', 'Filter MAC / name / vendor / hex...')"
           />
+          <button v-if="hasActiveLiveFilters" class="button secondary tiny" type="button" @click="resetLiveFilters">{{ L('重置筛选', 'Reset') }}</button>
           <button class="button secondary tiny" type="button" @click="livePaused = !livePaused">
             <AppIcon :name="livePaused ? 'play' : 'stop'" :size="12" />{{ livePaused ? L('继续刷新', 'Resume') : L('暂停', 'Pause') }}
           </button>
@@ -1088,7 +1197,7 @@ onUnmounted(stopSnifferPolling)
                     <button class="button primary tiny" type="button" :disabled="histLoading && histCaptureId === c.id" @click="openHistCapture(c.id)">{{ L('查看数据', 'Browse data') }}</button>
                     <button class="button secondary tiny" type="button" :disabled="otaAnalyzing || !tsharkAvailable" @click="analyzeOtaById(c.id)">{{ L('深度分析', 'Analyze') }}</button>
                     <a class="button secondary tiny" :href="api.otaCaptureDownloadUrl(c.id)" download>{{ L('下载', 'Download') }}</a>
-                    <button class="button secondary tiny" type="button" @click="removeOtaCapture(c.id)">{{ L('删除', 'Delete') }}</button>
+                    <button class="button secondary tiny" type="button" @click="askRemoveOtaCapture(c.id)">{{ L('删除', 'Delete') }}</button>
                   </div>
                 </td>
               </tr>
@@ -1121,7 +1230,7 @@ onUnmounted(stopSnifferPolling)
         </div>
       </div>
 
-      <div v-if="histCaptureId" class="card card-pad mb">
+      <div v-if="histCaptureId" ref="histViewerRef" class="card card-pad mb scroll-anchor">
         <div class="card-head">
           <div>
             <h2>{{ L('历史抓包数据浏览与清洗', 'Historical Capture Data Viewer') }}</h2>
@@ -1202,6 +1311,7 @@ onUnmounted(stopSnifferPolling)
               <button class="choice" :class="{ active: histViewTab === 'packets' }" type="button" @click="histViewTab = 'packets'">{{ L('报文列表', 'Packets') }}</button>
               <button class="choice" :class="{ active: histViewTab === 'devices' }" type="button" @click="histViewTab = 'devices'">{{ L('设备汇总', 'Devices') }}</button>
             </div>
+            <button v-if="hasActiveHistFilters" class="button secondary tiny" type="button" @click="resetHistFilters">{{ L('重置筛选', 'Reset') }}</button>
             <button class="button secondary tiny" type="button" :disabled="!histData.frames || !histData.frames.length" @click="exportHistJson">JSON</button>
             <button class="button secondary tiny" type="button" :disabled="!histData.frames || !histData.frames.length" @click="exportHistCsv">CSV</button>
           </div>
@@ -1263,13 +1373,13 @@ onUnmounted(stopSnifferPolling)
                   class="button secondary tiny"
                   type="button"
                   :disabled="histLoading || histFilters.offset <= 0"
-                  @click="loadHistPackets(histCaptureId, false, histFilters.offset = Math.max(0, histFilters.offset - histFilters.limit))"
+                  @click="prevHistPage"
                 >{{ L('上一页', 'Prev') }}</button>
                 <button
                   class="button secondary tiny"
                   type="button"
                   :disabled="histLoading || !histData.has_more"
-                  @click="loadHistPackets(histCaptureId, false, histFilters.offset += histFilters.limit)"
+                  @click="nextHistPage"
                 >{{ L('下一页', 'Next') }}</button>
               </div>
             </div>
@@ -1341,7 +1451,33 @@ onUnmounted(stopSnifferPolling)
         </template>
       </div>
 
-      <template v-if="otaResult">
+      <div v-if="otaResult" ref="otaResultRef" class="scroll-anchor">
+        <div class="card card-pad mb">
+          <div class="card-head">
+            <div>
+              <h2>{{ L('空口深度分析报告', 'OTA Deep Analysis Report') }}</h2>
+              <p class="mono small mono-wrap">{{ otaSourceLabel || '—' }}</p>
+            </div>
+            <div class="row gap-sm">
+              <button
+                v-if="analyzedCaptureId"
+                class="button secondary tiny"
+                type="button"
+                @click="openHistCapture(analyzedCaptureId)"
+              >
+                <AppIcon name="eye" :size="12" />{{ L('浏览清洗报文', 'Browse packets') }}
+              </button>
+              <a
+                v-if="analyzedCaptureId"
+                class="button secondary tiny"
+                :href="api.otaCaptureDownloadUrl(analyzedCaptureId)"
+                download
+              >
+                <AppIcon name="download" :size="12" />.pcap
+              </a>
+            </div>
+          </div>
+        </div>
         <div class="metric-grid five compact">
           <div class="card metric">
             <p class="metric-label">{{ L('解析总帧数', 'Total frames') }}</p>
@@ -1452,7 +1588,7 @@ onUnmounted(stopSnifferPolling)
             <div v-else class="empty">{{ L('未观察到该类记录', 'No records observed') }}</div>
           </div>
         </div>
-      </template>
+      </div>
     </template>
 
     <!-- ==================== TAB 2: BTSNOOP HCI ANALYSIS ==================== -->
@@ -1618,5 +1754,17 @@ onUnmounted(stopSnifferPolling)
         </div>
       </template>
     </template>
+
+    <ConfirmModal
+      :open="Boolean(deleteCaptureId)"
+      :title="L('删除空口抓包文件？', 'Delete OTA capture?')"
+      :confirm-label="L('删除', 'Delete')"
+      danger
+      :busy="deleteCaptureBusy"
+      @confirm="confirmDeleteCapture"
+      @cancel="deleteCaptureId = ''"
+    >
+      <p>{{ L('将永久删除已保存的空口抓包文件，不可恢复：', 'This permanently deletes the saved OTA capture file:') }} <b class="mono">{{ deleteCaptureId }}.pcap</b></p>
+    </ConfirmModal>
   </section>
 </template>

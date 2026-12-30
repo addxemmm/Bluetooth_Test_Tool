@@ -7,6 +7,7 @@ import { toast, toastError } from '../toast.js'
 import { store, defaultAdapterId, refreshLive, featureCapability, adapterSupports, getAdapter } from '../store.js'
 import { MAC_RE, testCategoryClass, statusLabel, statusClass } from '../format.js'
 import AdapterSelect from '../components/AdapterSelect.vue'
+import TargetQuickPick from '../components/TargetQuickPick.vue'
 import JobTerminal from '../components/JobTerminal.vue'
 import TestResultPanel from '../components/TestResultPanel.vue'
 import AppIcon from '../components/AppIcon.vue'
@@ -343,8 +344,9 @@ onMounted(async () => {
               autocomplete="off"
               spellcheck="false"
             >
+            <TargetQuickPick v-model="target" transport="bredr" :disabled="running || starting" />
             <small v-if="targetError" class="field-error">{{ targetError }}</small>
-            <small v-else>{{ L('可从“扫描与识别”页面的设备详情一键设为测试目标', 'Set this from a device in Scan &amp; Inspect') }}</small>
+            <small v-else>{{ L('点击上方候选设备快速填入，或在“扫描与识别”页设为目标', 'Click a candidate above or set one from Scan &amp; Inspect') }}</small>
           </div>
 
           <template v-if="scenario === 'br-sdp'">

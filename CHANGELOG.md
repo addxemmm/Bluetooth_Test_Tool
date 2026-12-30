@@ -6,6 +6,11 @@
 
 ### 新增
 
+- 系统性前端 UX 与交互逻辑优化：
+  - **全局实时状态感知**：侧边栏与顶栏实时同步显示运行中的 OTA Sniffer（含帧数）与 BLE Fixture 状态；顶栏目标 pill 点击直达对应测试页并附带一键清除（`×`）按钮；命令面板（`Ctrl+K`）新增「空口 Sniffer 跟踪」、清除目标、切换宿主机内置蓝牙与一键停止运行中 Sniffer/Fixture。
+  - **跨页无缝联动与内联选目标**：新增可复用 `TargetQuickPick` 组件，在 `BR/EDR`、`BLE` 与 `Capture` 跟踪模式输入框下方提供一键候选设备 chips（含运行中 `BTFixture` 与按 RSSI 排序的最近扫描设备）；`ScanView` 表格/详情抽屉、`BleView`、`FixtureView` 均新增一键跳转到空口 Sniffer 跟踪抓包入口。
+  - **抓包工作台易用性与防误删**：支持 `?tab=ota&target=...&addr_type=...&label=...` 路由预填跟踪模式；点击「查看数据」「深度分析」自动平滑滚动至对应面板；已保存 `.pcap` 删除增加 `ConfirmModal` 二次确认；实时流与历史浏览新增「重置筛选」、规范分页函数及分析报告一键跳转「浏览清洗报文」。
+  - **总览精简与流程/记录闭环**：移除总览页冗余「快速入口」卡片，功能可用性矩阵改为默认折叠、含就绪/受限/不可用计数筛选与直达入口；`WorkflowView` 集成内置蓝牙一键启用与 Sniffer 入口；`RunsView` 新增状态筛选 chips、详情平滑滚动与「重新执行」预填跳转；`JobsView` 新增直达证据运行记录链接。
 - 原生集成 Nordic nRF52840 独立空口 BLE Sniffer（`1915:522a`）：
   - `deploy/helper/bt_helper.py` 新增 `sniffer` 子命令：自动探测可用 `/dev/ttyACM*` 串口（1 Mbaud SLIP 协议，支持 `REQ_SCAN_CONT` 全信道广播扫描与 `REQ_FOLLOW` 指定 MAC 跟踪），实时统计帧数/广播/数据/CRC/设备数，生成 Wireshark 兼容 `.pcap`（`LINKTYPE_NORDIC_BLE = 272`）。
   - 后端新增 `sniffer.go`、`ota_analyze.go` 及 API（`GET /api/v1/sniffer`、`POST /api/v1/sniffer/start`、`POST /api/v1/sniffer/stop`、`GET /api/v1/sniffer/log`、`GET /api/v1/sniffer/captures`、`GET /api/v1/sniffer/captures/{id}/download`、`DELETE /api/v1/sniffer/captures/{id}`、`POST /api/v1/analysis/ota`），调用 `tshark` 深度解析广播设备、信道、PDU、协议、明文 ATT、SMP 配对与安全发现。

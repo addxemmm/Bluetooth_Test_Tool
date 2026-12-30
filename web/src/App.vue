@@ -3,8 +3,8 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { routes } from './router.js'
 import { L, tr, locale, toggleLocale, theme, toggleTheme } from './i18n.js'
-import { toasts, dismissToast } from './toast.js'
-import { store, startStorePolling, stopStorePolling, toggleSidebar, getAdapter } from './store.js'
+import { toasts, dismissToast, toast } from './toast.js'
+import { store, startStorePolling, stopStorePolling, toggleSidebar, getAdapter, clearTarget } from './store.js'
 import AppIcon from './components/AppIcon.vue'
 import CommandPalette from './components/CommandPalette.vue'
 
@@ -61,6 +61,19 @@ const targetPill = computed(() => {
   const name = store.target.name ? ` · ${store.target.name}` : ''
   return { active: true, label: `${store.target.address}${name}` }
 })
+
+const targetRoute = computed(() => {
+  if (!store.target || !store.target.address) return '/scan'
+  return {
+    path: store.target.transport === 'bredr' ? '/br' : '/ble',
+    query: { target: store.target.address },
+  }
+})
+
+function onClearTarget() {
+  clearTarget()
+  toast(L('已清除当前测试目标', 'Cleared current test target'), 'info')
+}
 
 function onGlobalKeydown(e) {
   if (e.key === 'Escape' && store.mobileMenuOpen) {
@@ -121,6 +134,16 @@ watch(
               class="nav-count"
               :title="L('运行中的任务数', 'Running jobs')"
             >{{ store.runningJobs.length }}</span>
+            <span
+              v-else-if="item.name === 'capture' && store.snifferRunning"
+              class="nav-live-badge"
+              :title="L('空口抓包运行中', 'OTA capture running')"
+            >OTA</span>
+            <span
+              v-else-if="item.name === 'fixture' && store.fixtureRunning"
+              class="nav-live-badge is-fixture"
+              :title="L('BLE Fixture 运行中', 'BLE Fixture running')"
+            >ON</span>
             <span
               v-else-if="item.name === 'br' && store.target && store.target.address"
               class="nav-live-dot"
@@ -200,15 +223,49 @@ watch(
               <span class="live-pill-label">{{ store.runningJobs.length }} {{ L('任务运行中', 'running') }}</span>
             </router-link>
             <router-link
-              class="live-pill"
-              :class="{ active: targetPill.active }"
-              to="/scan"
-              :title="L('当前测试目标', 'Current test target') + ' · ' + targetPill.label"
+              v-if="store.snifferRunning"
+              class="live-pill active is-sniffer"
+              :to="{ path: '/capture', query: { tab: 'ota' } }"
+              :title="L('空口抓包运行中，点击查看实时报文', 'OTA capture running, click to open live feed')"
             >
-              <span class="live-dot" :class="{ pulsing: targetPill.active }"></span>
-              <AppIcon name="target" :size="14" />
-              <span class="live-pill-label">{{ targetPill.label }}</span>
+              <span class="live-dot pulsing"></span>
+              <AppIcon name="radio" :size="14" />
+              <span class="live-pill-label">OTA · {{ store.snifferPackets }}</span>
             </router-link>
+            <router-link
+              v-if="store.fixtureRunning"
+              class="live-pill active is-fixture"
+              to="/fixture"
+              :title="L('BLE Fixture 运行中，点击管理', 'BLE Fixture running, click to manage')"
+            >
+              <span class="live-dot pulsing"></span>
+              <AppIcon name="gatt" :size="14" />
+              <span class="live-pill-label">Fixture · {{ store.fixtureAdapter || 'ON' }}</span>
+            </router-link>
+            <div class="live-pill-group">
+              <router-link
+                class="live-pill"
+                :class="{ active: targetPill.active, 'has-clear': targetPill.active }"
+                :to="targetRoute"
+                :title="targetPill.active
+                  ? (L('点击前往测试当前目标 · ', 'Open test page for target · ') + targetPill.label)
+                  : L('未设测试目标，点击前往扫描', 'No test target, click to scan')"
+              >
+                <span class="live-dot" :class="{ pulsing: targetPill.active }"></span>
+                <AppIcon name="target" :size="14" />
+                <span class="live-pill-label">{{ targetPill.label }}</span>
+              </router-link>
+              <button
+                v-if="targetPill.active"
+                class="live-pill-clear"
+                type="button"
+                :aria-label="L('清除当前测试目标', 'Clear current target')"
+                :title="L('清除当前测试目标', 'Clear current target')"
+                @click.stop.prevent="onClearTarget"
+              >
+                <AppIcon name="close" :size="12" />
+              </button>
+            </div>
           </div>
           <button
             class="icon-button palette-trigger"

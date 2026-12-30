@@ -353,6 +353,14 @@ onUnmounted(() => {
               <AppIcon name="ble" :size="15" />
               {{ L('去运行 BLE 读取', 'Run BLE read') }}
             </button>
+            <router-link
+              v-if="running && status.address && (store.sniffers || []).length > 0"
+              class="button secondary"
+              :to="{ path: '/capture', query: { tab: 'ota', target: status.address, addr_type: 'public', label: status.name || 'BTFixture' } }"
+            >
+              <AppIcon name="radio" :size="15" />
+              {{ L('空口抓 Fixture 报文', 'Sniff Fixture OTA') }}
+            </router-link>
           </div>
           <p v-if="running && status.address" class="field-hint">
             {{ L('跳转后请确认“蓝牙适配器”选择的是另一只适配器，而不是被 Fixture 占用的适配器。', 'After navigating, make sure the Bluetooth adapter is the other adapter, not the one leased by the fixture.') }}

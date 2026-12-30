@@ -7,6 +7,7 @@ import { toast, toastError } from '../toast.js'
 import { store, defaultAdapterId, refreshLive, cachedCharacteristics, featureCapability, adapterSupports, getAdapter } from '../store.js'
 import { MAC_RE, CHARACTERISTIC_RE, testCategoryClass, statusLabel, statusClass } from '../format.js'
 import AdapterSelect from '../components/AdapterSelect.vue'
+import TargetQuickPick from '../components/TargetQuickPick.vue'
 import JobTerminal from '../components/JobTerminal.vue'
 import TestResultPanel from '../components/TestResultPanel.vue'
 import AppIcon from '../components/AppIcon.vue'
@@ -484,8 +485,9 @@ onUnmounted(() => {
               autocomplete="off"
               spellcheck="false"
             >
+            <TargetQuickPick v-model="target" transport="le" :disabled="running || starting" />
             <small v-if="targetError" class="field-error">{{ targetError }}</small>
-            <small v-else>{{ L('可从“扫描与识别”页面的设备详情一键设为测试目标', 'Set this from a device in Scan &amp; Inspect') }}</small>
+            <small v-else>{{ L('点击上方候选设备快速填入，或在“扫描与识别”页设为目标', 'Click a candidate above or set one from Scan &amp; Inspect') }}</small>
           </div>
 
           <template v-if="scenario === 'ble-read'">
@@ -707,6 +709,13 @@ onUnmounted(() => {
             <AppIcon :name="starting ? 'spinner' : activeScenario.icon" :size="15" />
             {{ running ? L('测试运行中...', 'Test running...') : starting ? L('正在启动...', 'Starting...') : L('开始 BLE 测试', 'Start BLE test') }}
           </button>
+          <router-link
+            v-if="(store.sniffers || []).length > 0 && target && !targetError"
+            class="button secondary"
+            :to="{ path: '/capture', query: { tab: 'ota', target: target.trim(), label: activeScenario.id } }"
+          >
+            <AppIcon name="radio" :size="15" />{{ L('空口同步抓包', 'OTA Sniffer') }}
+          </router-link>
         </div>
       </div>
 

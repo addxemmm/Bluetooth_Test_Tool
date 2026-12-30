@@ -39,6 +39,13 @@ export const store = reactive({
   capabilities: null,
   adapterError: '',
   runningJobs: [],
+  snifferRunning: false,
+  snifferPackets: 0,
+  snifferTarget: '',
+  fixtureRunning: false,
+  fixtureAdapter: '',
+  fixtureAddress: '',
+  fixtureName: 'BTFixture',
   target: loadTarget(),
   lastScan: null,
   inspectCache: {},
@@ -115,7 +122,12 @@ export async function refreshLive() {
   if (liveInFlight) return
   liveInFlight = true
   try {
-    const [adaptersRes, jobsRes] = await Promise.allSettled([api.adapters(), api.jobs()])
+    const [adaptersRes, jobsRes, snifferRes, fixtureRes] = await Promise.allSettled([
+      api.adapters(),
+      api.jobs(),
+      api.snifferStatus(),
+      api.fixtureStatus(),
+    ])
     if (adaptersRes.status === 'fulfilled') {
       applyAdapters(adaptersRes.value)
     } else if (adaptersRes.reason) {
@@ -124,6 +136,19 @@ export async function refreshLive() {
     if (jobsRes.status === 'fulfilled') {
       const list = (jobsRes.value && jobsRes.value.jobs) || []
       store.runningJobs = list.filter((j) => j && j.status === 'running')
+    }
+    if (snifferRes.status === 'fulfilled' && snifferRes.value && typeof snifferRes.value === 'object') {
+      const st = snifferRes.value.status || snifferRes.value
+      store.snifferRunning = Boolean(st && st.running)
+      store.snifferPackets = Number(st && st.packets) || 0
+      store.snifferTarget = (st && st.target) || ''
+    }
+    if (fixtureRes.status === 'fulfilled' && fixtureRes.value && typeof fixtureRes.value === 'object') {
+      const f = fixtureRes.value
+      store.fixtureRunning = Boolean(f.running)
+      store.fixtureAdapter = f.adapter || ''
+      store.fixtureAddress = f.address || ''
+      store.fixtureName = f.name || 'BTFixture'
     }
   } finally {
     liveInFlight = false

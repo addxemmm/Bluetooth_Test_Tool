@@ -3,7 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { routes } from '../router.js'
 import { L, tr, toggleLocale, toggleTheme } from '../i18n.js'
-import { store, refreshHealth, refreshLive, setTarget } from '../store.js'
+import { store, refreshHealth, refreshLive, setTarget, clearTarget, updateAdapterPolicy } from '../store.js'
 import { api } from '../api.js'
 import { toast, toastError } from '../toast.js'
 import { useFocusTrap } from '../focusTrap.js'
@@ -74,6 +74,24 @@ const actions = computed(() => {
         icon: 'ble',
         run: () => openDeviceTests(dev, 'le'),
       })
+      if ((store.sniffers || []).length > 0) {
+        list.push({
+          id: 'dev-ota',
+          group: label,
+          title: L('空口 Sniffer 跟踪抓包', 'Follow with OTA Sniffer'),
+          subtitle: L('使用 nRF52840 空口跟踪此 BLE MAC', 'Follow this BLE MAC with nRF52840 Sniffer'),
+          icon: 'radio',
+          run: () => router.push({
+            path: '/capture',
+            query: {
+              tab: 'ota',
+              target: dev.address,
+              addr_type: dev.address_type === 'random' ? 'random' : 'public',
+              label,
+            },
+          }),
+        })
+      }
     }
     list.push({
       id: 'dev-scan',
@@ -149,6 +167,77 @@ const actions = computed(() => {
       run: () => toggleLocale(),
     },
   )
+
+  if (store.target && store.target.address) {
+    list.push({
+      id: 'clear-target',
+      group: L('快捷控制', 'Quick controls'),
+      title: L('清除当前测试目标', 'Clear current test target'),
+      subtitle: `${store.target.address}${store.target.name ? ' · ' + store.target.name : ''}`,
+      icon: 'close',
+      keywords: 'clear target 清除 目标',
+      run: () => {
+        clearTarget()
+        toast(L('已清除当前测试目标', 'Cleared current test target'), 'info')
+      },
+    })
+  }
+
+  const hasOnboard = (store.ignoredInternal && store.ignoredInternal.length > 0) ||
+    (store.adapters || []).some((a) => a && a.location === 'internal')
+  if (hasOnboard) {
+    list.push({
+      id: 'toggle-onboard-bt',
+      group: L('快捷控制', 'Quick controls'),
+      title: store.externalOnly
+        ? L('启用宿主机内置蓝牙控制器', 'Enable onboard Bluetooth controller')
+        : L('隐藏宿主机内置蓝牙（仅外置 USB 模式）', 'Hide onboard Bluetooth (external USB only)'),
+      subtitle: store.externalOnly
+        ? L('允许与外置 USB Dongle 搭配使用内置蓝牙卡', 'Allow onboard controller alongside external USB dongles')
+        : L('自动忽略宿主机内置蓝牙适配器', 'Ignore host onboard Bluetooth adapters'),
+      icon: 'bluetooth',
+      keywords: 'onboard internal external bluetooth 内置 外置 蓝牙',
+      run: async () => {
+        const next = !store.externalOnly
+        await updateAdapterPolicy({ external_only: next })
+        toast(next
+          ? L('已切换为仅外置 USB Dongle 模式', 'Switched to external USB-only mode')
+          : L('已启用宿主机内置蓝牙控制器', 'Enabled onboard Bluetooth controller'))
+      },
+    })
+  }
+
+  if (store.snifferRunning) {
+    list.push({
+      id: 'stop-sniffer',
+      group: L('运行中服务', 'Active services'),
+      title: L('停止运行中的空口 Sniffer 抓包', 'Stop running OTA Sniffer capture'),
+      subtitle: L(`已捕获 ${store.snifferPackets} 帧`, `${store.snifferPackets} frames captured`),
+      icon: 'radio',
+      keywords: 'stop sniffer ota 停止 抓包 嗅探',
+      run: async () => {
+        await api.stopSniffer()
+        await refreshLive()
+        toast(L('已停止空口 Sniffer 抓包', 'Stopped OTA Sniffer capture'), 'info')
+      },
+    })
+  }
+
+  if (store.fixtureRunning) {
+    list.push({
+      id: 'stop-fixture',
+      group: L('运行中服务', 'Active services'),
+      title: L('停止运行中的 BLE Fixture', 'Stop running BLE Fixture'),
+      subtitle: `${store.fixtureName || 'BTFixture'}${store.fixtureAdapter ? ' · ' + store.fixtureAdapter : ''}`,
+      icon: 'gatt',
+      keywords: 'stop fixture 停止 外设',
+      run: async () => {
+        await api.stopFixture()
+        await refreshLive()
+        toast(L('已停止 BLE Fixture', 'Stopped BLE Fixture'), 'info')
+      },
+    })
+  }
 
   if (store.runningJobs.length) {
     list.push({

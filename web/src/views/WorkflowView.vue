@@ -4,7 +4,7 @@ import { useRoute } from 'vue-router'
 import { api } from '../api.js'
 import { L } from '../i18n.js'
 import { toast, toastError } from '../toast.js'
-import { store, refreshLive, setTarget, clearTarget, copyText, defaultAdapterId, featureCapability } from '../store.js'
+import { store, refreshLive, setTarget, clearTarget, copyText, defaultAdapterId, featureCapability, updateAdapterPolicy } from '../store.js'
 import {
   deviceTransports, deviceDisplayName,
   statusLabel, statusClass, securityLabel, securityClass,
@@ -36,6 +36,21 @@ const verifyResult = ref(null)
 const verifyBusy = ref(false)
 const fixtureBusy = ref(false)
 const fixtureError = ref('')
+const policyBusy = ref(false)
+
+async function enableOnboardBt() {
+  if (policyBusy.value) return
+  policyBusy.value = true
+  try {
+    await updateAdapterPolicy({ external_only: false })
+    toast(L('已启用宿主机内置蓝牙控制器', 'Enabled onboard Bluetooth controller'))
+    await refresh()
+  } catch (err) {
+    toastError(err)
+  } finally {
+    policyBusy.value = false
+  }
+}
 
 const loading = ref(true)
 const refreshing = ref(false)
@@ -689,8 +704,25 @@ onUnmounted(() => {
                 <small class="mono">{{ recommendedAdapter || '—' }}</small>
               </div>
             </div>
+            <div v-if="(store.sniffers || []).length > 0" class="workflow-check ok">
+              <span class="workflow-check-icon"><AppIcon name="radio" :size="15" /></span>
+              <div>
+                <strong>{{ L('nRF52840 空口 Sniffer', 'nRF52840 OTA Sniffer') }}</strong>
+                <small class="mono">{{ store.sniffers.map((s) => (s.ports && s.ports.length ? s.ports.join(', ') : s.name)).join(' · ') }}</small>
+              </div>
+            </div>
           </div>
           <div class="workflow-actions">
+            <button
+              v-if="adapters.length === 0 && (store.ignoredInternal || []).length > 0"
+              class="button primary"
+              type="button"
+              :disabled="policyBusy"
+              @click="enableOnboardBt"
+            >
+              <AppIcon :name="policyBusy ? 'spinner' : 'bluetooth'" :size="15" />
+              {{ policyBusy ? L('启用中...', 'Enabling...') : L(`一键启用宿主机内置蓝牙 (${store.ignoredInternal.length})`, `Enable onboard BT (${store.ignoredInternal.length})`) }}
+            </button>
             <router-link class="button primary" to="/system"><AppIcon name="system" :size="15" />{{ L('系统与工具链', 'System &amp; toolchain') }}</router-link>
             <router-link class="button secondary" to="/hardware"><AppIcon name="hardware" :size="15" />{{ L('硬件与适配器指南', 'Hardware &amp; adapter guide') }}</router-link>
             <button class="button secondary" type="button" :disabled="refreshing" @click="refresh">
@@ -860,6 +892,13 @@ onUnmounted(() => {
           <div class="workflow-actions">
             <router-link v-if="latestRun" class="button secondary" :to="{ path: '/runs', query: { id: latestRun.id } }">
               <AppIcon name="eye" :size="15" />{{ L('查看本次运行', 'View run detail') }}
+            </router-link>
+            <router-link
+              v-if="(store.sniffers || []).length > 0"
+              class="button secondary"
+              :to="{ path: '/capture', query: { tab: 'ota', target: activeTarget || undefined } }"
+            >
+              <AppIcon name="radio" :size="15" />{{ L('打开空口 BLE Sniffer', 'Open OTA BLE Sniffer') }}
             </router-link>
           </div>
         </template>

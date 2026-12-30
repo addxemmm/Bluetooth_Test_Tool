@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { api } from '../api.js'
 import { L } from '../i18n.js'
@@ -29,6 +29,7 @@ const loading = ref(true)
 const pollError = ref('')
 const selectedId = ref('')
 const selectedJob = ref(null)
+const detailRef = ref(null)
 const stoppingId = ref('')
 let pollTimer = null
 let inFlight = false
@@ -102,10 +103,17 @@ function onVisibility() {
   load(true)
 }
 
-function select(job) {
+function select(job, scroll = false) {
   if (!job || !job.id) return
   selectedId.value = job.id
   selectedJob.value = job
+  if (scroll) {
+    nextTick(() => {
+      if (detailRef.value && typeof detailRef.value.scrollIntoView === 'function') {
+        detailRef.value.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      }
+    })
+  }
   api.job(job.id).then((full) => {
     if (!full || selectedId.value !== job.id) return
     selectedJob.value = { ...selectedJob.value, ...full }
@@ -243,9 +251,9 @@ onUnmounted(() => {
               class="clickable"
               :class="{ selected: selectedId === j.id }"
               tabindex="0"
-              @click="select(j)"
-              @keydown.enter.prevent="select(j)"
-              @keydown.space.prevent="select(j)"
+              @click="select(j, true)"
+              @keydown.enter.prevent="select(j, true)"
+              @keydown.space.prevent="select(j, true)"
             >
               <td>
                 <span class="status-pill" :class="statusClass(j.status)">
@@ -260,18 +268,28 @@ onUnmounted(() => {
               <td class="small">{{ fmtTime(j.started_at) }}</td>
               <td>{{ fmtElapsed(j.elapsed_ms) }}</td>
               <td class="table-actions">
-                <button
-                  v-if="j.status === 'running'"
-                  class="button danger tiny"
-                  type="button"
-                  :disabled="stoppingId === j.id"
-                  @click="stopJob(j, $event)"
-                >
-                  <AppIcon :name="stoppingId === j.id ? 'spinner' : 'stop'" :size="12" />{{ stoppingId === j.id ? L('停止中', 'Stopping') : L('停止', 'Stop') }}
-                </button>
-                <button v-else class="button secondary tiny" type="button" @click.stop="select(j)">
-                  <AppIcon name="eye" :size="12" />{{ L('查看', 'View') }}
-                </button>
+                <div class="row gap-sm">
+                  <router-link
+                    v-if="j.result && j.result.run_id"
+                    class="button secondary tiny"
+                    :to="{ path: '/runs', query: { id: j.result.run_id } }"
+                    @click.stop
+                  >
+                    <AppIcon name="shield" :size="12" />{{ L('证据', 'Run') }}
+                  </router-link>
+                  <button
+                    v-if="j.status === 'running'"
+                    class="button danger tiny"
+                    type="button"
+                    :disabled="stoppingId === j.id"
+                    @click="stopJob(j, $event)"
+                  >
+                    <AppIcon :name="stoppingId === j.id ? 'spinner' : 'stop'" :size="12" />{{ stoppingId === j.id ? L('停止中', 'Stopping') : L('停止', 'Stop') }}
+                  </button>
+                  <button v-else class="button secondary tiny" type="button" @click.stop="select(j, true)">
+                    <AppIcon name="eye" :size="12" />{{ L('查看', 'View') }}
+                  </button>
+                </div>
               </td>
             </tr>
           </tbody>
@@ -293,7 +311,7 @@ onUnmounted(() => {
     </div>
 
     <template v-if="selectedId">
-      <div class="card card-pad mb">
+      <div ref="detailRef" class="card card-pad mb scroll-anchor">
         <div class="card-head">
           <div>
             <h2>{{ L('任务详情', 'Job details') }}</h2>

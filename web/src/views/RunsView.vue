@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api.js'
 import { L } from '../i18n.js'
@@ -21,8 +21,10 @@ const runs = ref([])
 const loading = ref(true)
 const error = ref('')
 const query = ref('')
+const statusFilter = ref('all') // 'all' | 'succeeded' | 'failed' | 'findings'
 
 const selectedId = ref('')
+const detailRef = ref(null)
 const detail = ref(null)
 const detailLoading = ref(false)
 const detailError = ref('')
@@ -37,10 +39,36 @@ const deleteBusy = ref(false)
 
 let selectToken = 0
 
+const BR_CASES = new Set(['br-sdp', 'br-channel', 'l2ping'])
+const BLE_CASES = new Set(['ble-read', 'ble-write', 'ble-cycle', 'ble-write-command', 'gatt-audit'])
+
+function isRunOk(r) {
+  return r && (r.status === 'succeeded' || r.status === 'completed')
+}
+
+function isRunFailed(r) {
+  return r && (r.status === 'failed' || r.status === 'timeout' || r.status === 'canceled')
+}
+
+const runCounts = computed(() => {
+  let succeeded = 0
+  let failed = 0
+  let findings = 0
+  for (const r of runs.value) {
+    if (isRunOk(r)) succeeded++
+    else if (isRunFailed(r)) failed++
+    if (Number(r.findings_count) > 0) findings++
+  }
+  return { all: runs.value.length, succeeded, failed, findings }
+})
+
 const filteredRuns = computed(() => {
   const q = query.value.trim().toLowerCase()
-  if (!q) return runs.value
   return runs.value.filter((r) => {
+    if (statusFilter.value === 'succeeded' && !isRunOk(r)) return false
+    if (statusFilter.value === 'failed' && !isRunFailed(r)) return false
+    if (statusFilter.value === 'findings' && !(Number(r.findings_count) > 0)) return false
+    if (!q) return true
     const hay = `${r.id} ${r.case || ''} ${r.kind || ''} ${r.title || ''} ${r.target || ''} ${r.status || ''}`.toLowerCase()
     return q.split(/\s+/).every((part) => hay.includes(part))
   })
@@ -48,6 +76,20 @@ const filteredRuns = computed(() => {
 
 const selectedRun = computed(() => runs.value.find((r) => r.id === selectedId.value) || null)
 const result = computed(() => (detail.value && detail.value.result) || null)
+const rerunRoute = computed(() => {
+  const src = result.value || selectedRun.value
+  if (!src) return null
+  const caseId = String(src.case || src.kind || '')
+  const target = src.target ? String(src.target) : undefined
+  const adapter = src.adapter ? String(src.adapter) : undefined
+  if (BR_CASES.has(caseId)) {
+    return { path: '/br', query: { case: caseId, target, adapter } }
+  }
+  if (BLE_CASES.has(caseId)) {
+    return { path: '/ble', query: { case: caseId, target, adapter } }
+  }
+  return null
+})
 const reportFile = computed(() => {
   const files = (detail.value && detail.value.files) || []
   const md = files.find((f) => f && /\.md$/i.test(String(f.name || '')))
@@ -105,6 +147,13 @@ async function selectRun(runOrId, updateQuery = true) {
   detailLoading.value = true
   reportLoading.value = true
   if (updateQuery) router.replace({ path: '/runs', query: { id } })
+  if (updateQuery) {
+    nextTick(() => {
+      if (detailRef.value && typeof detailRef.value.scrollIntoView === 'function') {
+        detailRef.value.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      }
+    })
+  }
 
   const [detailRes, reportRes] = await Promise.allSettled([api.run(id), api.runReport(id)])
   if (token !== selectToken) return
@@ -243,8 +292,15 @@ onMounted(async () => {
             <AppIcon class="search-icon" name="search" :size="15" />
             <input v-model="query" class="search-input" type="search" :placeholder="L('过滤 ID / 场景 / 目标 / 状态', 'Filter ID / case / target / status')">
           </div>
-          <span class="badge" :class="runs.length ? 'info' : 'neutral'">{{ runs.length }} {{ L('条记录', 'runs') }}</span>
+          <span class="badge" :class="runs.length ? 'info' : 'neutral'">{{ filteredRuns.length }} / {{ runs.length }} {{ L('条记录', 'runs') }}</span>
         </div>
+      </div>
+
+      <div v-if="runs.length" class="choice-group mb">
+        <button class="choice" :class="{ active: statusFilter === 'all' }" type="button" @click="statusFilter = 'all'">{{ L('全部', 'All') }}<span class="chip-count">{{ runCounts.all }}</span></button>
+        <button class="choice" :class="{ active: statusFilter === 'succeeded' }" type="button" @click="statusFilter = 'succeeded'">{{ L('成功', 'Succeeded') }}<span class="chip-count">{{ runCounts.succeeded }}</span></button>
+        <button v-if="runCounts.failed" class="choice" :class="{ active: statusFilter === 'failed' }" type="button" @click="statusFilter = 'failed'">{{ L('失败/中止', 'Failed') }}<span class="chip-count">{{ runCounts.failed }}</span></button>
+        <button v-if="runCounts.findings" class="choice" :class="{ active: statusFilter === 'findings' }" type="button" @click="statusFilter = 'findings'">{{ L('含发现', 'With findings') }}<span class="chip-count">{{ runCounts.findings }}</span></button>
       </div>
 
       <div v-if="loading && !runs.length" class="stack">
@@ -312,7 +368,7 @@ onMounted(async () => {
       </div>
     </div>
 
-    <template v-if="selectedId">
+    <div v-if="selectedId" ref="detailRef" class="scroll-anchor">
       <div v-if="detailLoading && !detail" class="card card-pad mb">
         <div class="skeleton skeleton-line short"></div>
         <div class="skeleton skeleton-value"></div>
@@ -338,10 +394,13 @@ onMounted(async () => {
                 </button>
               </p>
             </div>
-            <div class="row gap-sm">
+            <div class="row gap-sm wrap">
               <span class="status-pill" :class="statusClass((result && result.status) || (selectedRun && selectedRun.status))">
                 <span class="dot"></span>{{ statusLabel((result && result.status) || (selectedRun && selectedRun.status)) }}
               </span>
+              <router-link v-if="rerunRoute" class="button primary small" :to="rerunRoute">
+                <AppIcon name="play" :size="14" />{{ L('重新执行', 'Re-run') }}
+              </router-link>
               <button class="button secondary small" type="button" :disabled="verifyBusy" @click="verifyManifest">
                 <AppIcon :name="verifyBusy ? 'spinner' : 'shield'" :size="14" />{{ verifyBusy ? L('校验中...', 'Verifying...') : L('校验清单', 'Verify manifest') }}
               </button>
@@ -518,7 +577,7 @@ onMounted(async () => {
           </div>
         </div>
       </template>
-    </template>
+    </div>
 
     <div v-else-if="!loading && runs.length" class="state-panel compact">
       <div>

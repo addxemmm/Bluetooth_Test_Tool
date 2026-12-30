@@ -2497,3 +2497,134 @@ pre.plan-pre { max-height: 260px; overflow: auto; margin: 0; padding: 12px; bord
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
+
+/* --------------------------------------------------------------------------
+   UX & Interaction Polish (Live badges, target quick-pick, scroll anchors)
+   -------------------------------------------------------------------------- */
+
+.scroll-anchor { scroll-margin-top: 76px; }
+
+.nav-live-badge {
+  margin-left: auto;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.24);
+  color: #bae6fd;
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  line-height: 1.5;
+  animation: pulse-ring 1.8s ease-out infinite;
+}
+.nav-live-badge.is-fixture {
+  background: rgba(52, 211, 153, 0.22);
+  color: #a7f3d0;
+}
+
+.live-pill-group {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+}
+.live-pill.has-clear {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+  border-right: 0;
+  padding-right: 8px;
+}
+.live-pill-clear {
+  display: inline-grid;
+  place-items: center;
+  min-height: 30px;
+  width: 26px;
+  padding: 0;
+  border: 1px solid var(--success-border);
+  border-left: 1px solid color-mix(in srgb, var(--success-border) 60%, transparent);
+  border-radius: 0 999px 999px 0;
+  background: var(--success-bg);
+  color: var(--success-fg);
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+.live-pill-clear:hover {
+  background: color-mix(in srgb, var(--danger-bg) 85%, var(--surface));
+  border-color: var(--danger-border);
+  color: var(--danger-fg);
+}
+
+.live-pill.is-sniffer {
+  color: var(--info-fg);
+  border-color: var(--info-border);
+  background: var(--info-bg);
+}
+.live-pill.is-fixture {
+  color: var(--success-fg);
+  border-color: var(--success-border);
+  background: var(--success-bg);
+}
+
+.target-quick-picks {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+.target-pick-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 3px 9px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-soft);
+  color: var(--text-soft);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
+}
+.target-pick-chip:hover:not(:disabled) {
+  border-color: var(--mint-500);
+  color: var(--text);
+  background: var(--surface);
+}
+.target-pick-chip:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.target-pick-chip.is-fixture {
+  border-color: var(--success-border);
+  background: var(--success-bg);
+  color: var(--success-fg);
+}
+.target-pick-chip.active {
+  border-color: var(--mint-500);
+  background: color-mix(in srgb, var(--mint-500) 14%, var(--surface));
+  color: var(--mint-600);
+}
+.target-pick-chip .pick-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 130px;
+}
+.target-pick-chip .pick-meta {
+  font-size: 10px;
+  opacity: 0.78;
+}
+.target-pick-empty {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--text-faint);
+  text-decoration: none;
+  transition: color 0.14s ease;
+}
+.target-pick-empty:hover {
+  color: var(--mint-600);
+}
+
+.row.wrap { flex-wrap: wrap; }
