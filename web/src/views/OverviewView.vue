@@ -89,6 +89,7 @@ function adapterActions(adapter) {
 function recommendationTarget(rec) {
   if (!rec) return '/'
   const query = {}
+  if (rec.id === 'rec-ota-sniffer') query.tab = 'ota'
   if (rec.adapter) query.adapter = rec.adapter
   if (rec.case) query.case = rec.case
   if (rec.transport) query.transport = rec.transport
@@ -464,8 +465,8 @@ onMounted(load)
             </dl>
 
             <div class="hw-device-actions">
-              <router-link class="button secondary tiny" to="/capture">
-                <AppIcon name="capture" :size="13" />{{ L('抓包分析', 'Capture analysis') }}
+              <router-link class="button primary tiny" :to="{ path: '/capture', query: { tab: 'ota' } }">
+                <AppIcon name="radio" :size="13" />{{ L('开始空口抓包', 'Start OTA capture') }}
               </router-link>
               <router-link class="button secondary tiny" to="/hardware">
                 <AppIcon name="hardware" :size="13" />{{ L('抓包与硬件指南', 'Hardware guide') }}

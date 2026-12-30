@@ -6,6 +6,10 @@
 
 ### 新增
 
+- 原生集成 Nordic nRF52840 独立空口 BLE Sniffer（`1915:522a`）：
+  - `deploy/helper/bt_helper.py` 新增 `sniffer` 子命令：自动探测可用 `/dev/ttyACM*` 串口（1 Mbaud SLIP 协议，支持 `REQ_SCAN_CONT` 全信道广播扫描与 `REQ_FOLLOW` 指定 MAC 跟踪），实时统计帧数/广播/数据/CRC/设备数，生成 Wireshark 兼容 `.pcap`（`LINKTYPE_NORDIC_BLE = 272`）。
+  - 后端新增 `sniffer.go`、`ota_analyze.go` 及 API（`GET /api/v1/sniffer`、`POST /api/v1/sniffer/start`、`POST /api/v1/sniffer/stop`、`GET /api/v1/sniffer/log`、`GET /api/v1/sniffer/captures`、`GET /api/v1/sniffer/captures/{id}/download`、`DELETE /api/v1/sniffer/captures/{id}`、`POST /api/v1/analysis/ota`），调用 `tshark` 深度解析广播设备、信道、PDU、协议、明文 ATT、SMP 配对与安全发现。
+  - 前端 `/capture` 升级为「抓包与空口嗅探」双标签工作台，提供实时抓包启停、日志、历史 `.pcap` 管理/下载/删除、外部 `.pcap/.pcapng` 上传分析及一键设为目标/跟踪抓包。
 - 运行时内置蓝牙策略与智能推荐测试：
   - 新增 `POST /api/v1/adapters/policy` 运行时接口（持久化至 `<DataDir>/adapter_policy.json`），支持免重启一键启用/隐藏宿主机内置蓝牙卡（`external_only`）以及手动指定/恢复默认主卡（`preferred_adapter`）；启用内置卡时仍保持外置 USB Dongle 优先推荐，并为内置卡标注「宿主机内置」徽章与外设干扰提示。
   - 后端新增 `CapabilitiesSummary.Recommendations`（智能推荐测试方案），结合当前可用外置/内置 HCI 卡、BLE Fixture 承载卡与空口 Sniffer 自动输出带预填参数与推荐理由的执行入口；总览页展示「智能推荐测试方案」卡片，`AdapterSelect` 支持一键启用内置蓝牙，`ScanView` 支持 `?adapter=` 与 `?transport=` 预填。

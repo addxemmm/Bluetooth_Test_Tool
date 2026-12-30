@@ -69,6 +69,20 @@ export const api = {
   stopFixture: () => request('/fixture/stop', { method: 'POST', body: {} }),
   fixtureLog: () => request('/fixture/log'),
 
+  snifferStatus: () => request('/sniffer'),
+  startSniffer: (body = {}) => request('/sniffer/start', { method: 'POST', body }),
+  stopSniffer: () => request('/sniffer/stop', { method: 'POST', body: {} }),
+  snifferLog: () => request('/sniffer/log'),
+  otaCaptures: () => request('/sniffer/captures'),
+  otaCaptureDownloadUrl: (id) => `${BASE}/sniffer/captures/${encodeURIComponent(id)}/download`,
+  deleteOtaCapture: (id) => request(`/sniffer/captures/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  analyzeOtaCapture: (captureId) => request('/analysis/ota', { method: 'POST', body: { capture_id: captureId } }),
+  analyzeOtaUpload: (file) => {
+    const form = new FormData()
+    form.append('file', file, file.name)
+    return request('/analysis/ota', { method: 'POST', body: form })
+  },
+
   jobs: (kind = '') => request(kind ? `/jobs?kind=${encodeURIComponent(kind)}` : '/jobs'),
   job: (id) => request(`/jobs/${encodeURIComponent(id)}`),
   jobLog: (id, offset = 0) => request(`/jobs/${encodeURIComponent(id)}/log?offset=${encodeURIComponent(offset)}`),

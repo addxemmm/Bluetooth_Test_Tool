@@ -503,3 +503,29 @@ func TestAdapterPolicyAPI(t *testing.T) {
 		t.Fatalf("expected smart recommendations in policy response")
 	}
 }
+
+func TestSnifferAPIEndpoints(t *testing.T) {
+	srv, _ := newTestServer(t, "")
+	h := srv.Handler()
+
+	rec := doJSON(t, h, "GET", "/api/v1/sniffer", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /sniffer status %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = doJSON(t, h, "GET", "/api/v1/sniffer/captures", nil, nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"captures":[]`) {
+		t.Fatalf("GET /sniffer/captures unexpected: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = doJSON(t, h, "POST", "/api/v1/sniffer/start", map[string]any{"port": "/dev/bad", "duration": 10}, nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid sniffer port, got %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = doJSON(t, h, "POST", "/api/v1/sniffer/stop", map[string]any{}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /sniffer/stop status %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = doJSON(t, h, "POST", "/api/v1/analysis/ota", map[string]any{"capture_id": "../bad"}, nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid capture_id, got %d: %s", rec.Code, rec.Body.String())
+	}
+}

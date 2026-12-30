@@ -1127,12 +1127,12 @@ func EnrichCapabilitiesRecommendations(caps *CapabilitiesSummary, adapters, igno
 		if len(sn.Ports) > 0 {
 			port = sn.Ports[0]
 		}
-		reasonZH := fmt.Sprintf("检测到独立空口嗅探器 %s（%s）；执行 BLE 测试时可同步绑定该串口抓空口报文做深度分析。", sn.Name, firstNonEmptyString(strings.Join(sn.Ports, ", "), "serial"))
-		reasonEN := fmt.Sprintf("Standalone OTA sniffer %s detected (%s); capture real air-interface BLE frames alongside active tests.", sn.Name, firstNonEmptyString(strings.Join(sn.Ports, ", "), "serial"))
+		reasonZH := fmt.Sprintf("检测到独立空口嗅探器 %s（%s）；可在平台内直接一键启动空口抓包并由 tshark 深度解析广播、ATT 明文与 SMP 配对流程。", sn.Name, firstNonEmptyString(strings.Join(sn.Ports, ", "), "serial"))
+		reasonEN := fmt.Sprintf("Standalone OTA sniffer %s detected (%s); start live capture directly in the platform with automatic tshark analysis.", sn.Name, firstNonEmptyString(strings.Join(sn.Ports, ", "), "serial"))
 		add(RecommendedTest{
 			ID:            "rec-ota-sniffer",
-			TitleZH:       "联动独立空口 Sniffer 旁路抓包分析",
-			TitleEN:       "Pair standalone OTA Sniffer capture",
+			TitleZH:       "开启独立空口 Sniffer 实时抓包与分析",
+			TitleEN:       "Start standalone OTA Sniffer capture & analysis",
 			ReasonZH:      reasonZH,
 			ReasonEN:      reasonEN,
 			Category:      "capture",
@@ -1141,8 +1141,8 @@ func EnrichCapabilitiesRecommendations(caps *CapabilitiesSummary, adapters, igno
 			IsDoS:         false,
 			Route:         "/capture",
 			SnifferPort:   port,
-			ActionLabelZH: "查看抓包工作台",
-			ActionLabelEN: "Open capture view",
+			ActionLabelZH: "开启空口抓包",
+			ActionLabelEN: "Start OTA capture",
 		})
 	}
 

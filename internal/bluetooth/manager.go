@@ -36,6 +36,10 @@ type Manager struct {
 	fixture         *fixtureRun
 	fixtureStarting bool
 
+	snifferMu       sync.Mutex
+	sniffer         *snifferRun
+	snifferStarting bool
+
 	adaptersMu       sync.Mutex
 	adaptersCache    []Adapter
 	adaptersCachedAt time.Time
@@ -670,8 +674,8 @@ func classifySnifferUSB(vid, pid, product, manufacturer string) (SnifferDevice, 
 			FirmwareEN:  "Nordic nRF Sniffer for Bluetooth LE (OTA capture serial firmware)",
 			PurposeZH:   "独立空口旁路嗅探器（不是 hciN 蓝牙适配器）：被动抓取真实空口 BLE 广播、连接建立、重传与加密握手，与主动测试卡物理隔离、零干扰。",
 			PurposeEN:   "Standalone over-the-air BLE sniffer (not an hciN adapter): passively captures real RF advertising, connections, retransmissions and pairing with zero interference.",
-			UsageHintZH: "怎么用：该设备不出现在 hciN 下拉框中；请用 Wireshark / tshark 的 nrf_sniffer_ble extcap 绑定下方 /dev/ttyACM* 串口抓包，生成抓包文件后可做深度协议分析。",
-			UsageHintEN: "How to use: it does not appear in hciN dropdowns; attach Wireshark/tshark nrf_sniffer_ble extcap to its /dev/ttyACM* port for OTA BLE capture.",
+			UsageHintZH: "怎么用：可直接前往「抓包与空口嗅探」页点击「开始空口抓包」（支持全信道扫描或跟踪指定 BLE MAC），自动保存 .pcap 并调用 tshark 深度分析，也可下载到 Wireshark 中查看。",
+			UsageHintEN: "How to use: open Capture & OTA Sniffer to start live capture (all-channel scan or follow a specific BLE MAC), auto-save .pcap, analyze via tshark, or download for Wireshark.",
 			Actions:     []string{"capture", "hardware"},
 		}, true
 	case vid == "1d50" && pid == "6002":

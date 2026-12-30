@@ -59,7 +59,7 @@ export const routes = [
   {
     path: '/capture', name: 'capture', component: CaptureView,
     meta: {
-      title: ['BTSnoop 抓包分析', 'BTSnoop Capture Analysis'], group: ['测试', 'Testing'], nav: true,
+      title: ['抓包与空口嗅探', 'Capture & OTA Sniffer'], group: ['测试', 'Testing'], nav: true,
       icon: 'capture',
     },
   },

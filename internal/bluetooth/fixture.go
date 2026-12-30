@@ -465,15 +465,20 @@ func (m *Manager) StopFixture() FixtureStatus {
 	return m.stopFixtureRun(run, 4*time.Second)
 }
 
-// Close stops the fixture helper during server shutdown.
+// Close stops the fixture helper and any active OTA sniffer during server shutdown.
 func (m *Manager) Close() {
 	m.fixtureMu.Lock()
 	run := m.fixture
 	m.fixtureMu.Unlock()
-	if run == nil {
-		return
+	if run != nil {
+		m.stopFixtureRun(run, 3*time.Second)
 	}
-	m.stopFixtureRun(run, 3*time.Second)
+	m.snifferMu.Lock()
+	srun := m.sniffer
+	m.snifferMu.Unlock()
+	if srun != nil {
+		m.stopSnifferRun(srun, 3*time.Second)
+	}
 }
 
 func isZeroAddress(addr string) bool {

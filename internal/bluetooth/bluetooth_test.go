@@ -1020,3 +1020,77 @@ func TestSmartRecommendationsByTopology(t *testing.T) {
 		t.Fatalf("expected enable-internal and offline-capture recommendations: %+v", hidden.Recommendations)
 	}
 }
+
+func TestSnifferRequestNormalizeAndPathSafety(t *testing.T) {
+	req := SnifferStartRequest{}
+	if err := req.Normalize(); err != nil {
+		t.Fatalf("default normalize failed: %v", err)
+	}
+	if req.AddrType != "public" || req.Duration != 30 {
+		t.Fatalf("unexpected defaults: %+v", req)
+	}
+	req = SnifferStartRequest{Port: "/dev/ttyACM1", Target: "aa:bb:cc:dd:ee:ff", AddrType: "random", Duration: 60, Label: "test"}
+	if err := req.Normalize(); err != nil {
+		t.Fatalf("valid follow normalize failed: %v", err)
+	}
+	if req.Target != "AA:BB:CC:DD:EE:FF" {
+		t.Fatalf("expected upper MAC, got %s", req.Target)
+	}
+	bad := []SnifferStartRequest{
+		{Port: "../../etc/passwd"},
+		{Port: "/dev/sda1"},
+		{Target: "invalid"},
+		{AddrType: "static"},
+		{Duration: 2},
+		{Duration: 601},
+		{Label: strings.Repeat("a", 81)},
+	}
+	for _, b := range bad {
+		if err := b.Normalize(); err == nil {
+			t.Fatalf("expected validation error for %+v", b)
+		}
+	}
+
+	m := NewManager(config.Config{CapturesDir: t.TempDir()}, nil, job.NewManager(5), "test")
+	if _, err := m.OTACaptureFilePath("../secret"); err == nil {
+		t.Fatal("expected path traversal rejection")
+	}
+	if err := m.DeleteOTACapture("ota-bad"); err == nil {
+		t.Fatal("expected invalid id rejection on delete")
+	}
+	list, err := m.ListOTACaptures()
+	if err != nil || list == nil || len(list) != 0 {
+		t.Fatalf("expected empty non-nil captures list, got err=%v list=%v", err, list)
+	}
+}
+
+func TestParseTSharkOTAOutput(t *testing.T) {
+	sample := strings.Join([]string{
+		"1700000001.100\t37\t-55\tTrue\tLE LL\t0x0\taa:bb:cc:dd:ee:01\tDemoSensor\t\t\tADV_IND",
+		"1700000001.200\t38\t-60\tTrue\tLE LL\t0x4\taa:bb:cc:dd:ee:01\tDemoSensor\t\t\tSCAN_RSP",
+		"1700000001.300\t39\t-58\tFalse\tLE LL\t0x2\taa:bb:cc:dd:ee:02\t\t\t\tADV_NONCONN_IND",
+		"1700000001.400\t37\t-52\tTrue\tLE LL\t0x5\taa:bb:cc:dd:ee:01\t\t\t\tCONNECT_IND",
+		"1700000001.500\t12\t-50\tTrue\tATT\t\t\t\t0x52\t\tWrite Command",
+		"1700000001.600\t12\t-50\tTrue\tSMP\t\t\t\t\t0x03\tPairing Confirm",
+	}, "\n")
+	res := parseTSharkOTAOutput(sample, "ota-20261230-000000-abcd.pcap", 1234)
+	if !res.OK || res.Packets != 6 || res.CRCOK != 5 || res.CRCErr != 1 || res.ConnectInds != 1 || res.DataPackets != 2 {
+		t.Fatalf("unexpected OTA parse result: %+v", res)
+	}
+	if len(res.Advertisers) != 2 || res.Advertisers[0].Address != "AA:BB:CC:DD:EE:01" || res.Advertisers[0].Name != "DemoSensor" {
+		t.Fatalf("unexpected advertisers: %+v", res.Advertisers)
+	}
+	hasFinding := func(id string) bool {
+		for _, f := range res.Findings {
+			if f.ID == id {
+				return true
+			}
+		}
+		return false
+	}
+	for _, want := range []string{"OTA-ATT-CLEARTEXT", "OTA-SMP-LEGACY", "OTA-CRC-OK", "OTA-SUMMARY"} {
+		if !hasFinding(want) {
+			t.Fatalf("missing finding %q in %+v", want, res.Findings)
+		}
+	}
+}

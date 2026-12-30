@@ -1736,6 +1736,18 @@ def _build_parser():
     fixture.add_argument("--parent-pid", type=int, default=None,
                          help=argparse.SUPPRESS)
 
+    sniffer = sub.add_parser("sniffer", help="Capture OTA BLE packets via Nordic nRF Sniffer")
+    sniffer.add_argument("--port", default="")
+    sniffer.add_argument("--ports", default="")
+    sniffer.add_argument("--baud", type=int, default=1000000)
+    sniffer.add_argument("--output", required=True)
+    sniffer.add_argument("--target", default="")
+    sniffer.add_argument("--addr-type", choices=("public", "random"), default="public")
+    sniffer.add_argument("--duration", type=int, default=30)
+    sniffer.add_argument("--stop-file", default="")
+    sniffer.add_argument("--parent-pid", type=int, default=None,
+                         help=argparse.SUPPRESS)
+
     write_cmd = sub.add_parser("ble-write-command",
                                help="Bounded BLE fixture write-command workload")
     write_cmd.add_argument("--adapter", default="hci0")
@@ -1804,6 +1816,347 @@ def _run_workload(case, args):
         return 1
 
 
+def _slip_encode(frame: bytes) -> bytes:
+    out = bytearray([0xAB])
+    for b in frame:
+        if b == 0xAB:
+            out.extend((0xCD, 0xCE))
+        elif b == 0xBC:
+            out.extend((0xCD, 0xCF))
+        elif b == 0xCD:
+            out.extend((0xCD, 0xD0))
+        else:
+            out.append(b)
+    out.append(0xBC)
+    return bytes(out)
+
+
+def _nrf_make_cmd(pkt_id: int, payload: bytes, counter: int) -> bytes:
+    header = struct.pack("<HBHB", len(payload), 3, counter & 0xFFFF, pkt_id & 0xFF)
+    return _slip_encode(header + payload)
+
+
+def _nrf_feed_slip(state, data: bytes):
+    """Incremental SLIP decoder for Nordic nRF Sniffer UART frames."""
+    frames = []
+    cur = state["cur"]
+    esc = state["esc"]
+    for b in data:
+        if b == 0xAB:
+            cur = bytearray()
+            esc = False
+        elif b == 0xBC and cur is not None:
+            if len(cur) >= 6:
+                expected = 6 + int.from_bytes(cur[0:2], "little")
+                if len(cur) == expected:
+                    frames.append(bytes(cur))
+            cur = None
+            esc = False
+        elif cur is not None:
+            if esc:
+                if b == 0xCE:
+                    cur.append(0xAB)
+                elif b == 0xCF:
+                    cur.append(0xBC)
+                elif b == 0xD0:
+                    cur.append(0xCD)
+                else:
+                    cur.append(b)
+                esc = False
+            elif b == 0xCD:
+                esc = True
+            else:
+                cur.append(b)
+                if len(cur) > 512:
+                    cur = None
+                    esc = False
+    state["cur"] = cur
+    state["esc"] = esc
+    return frames
+
+
+def _nrf_parse_pkt_info(frame: bytes):
+    """Lightweight metadata extractor for live UI counters."""
+    if len(frame) < 16:
+        return None
+    pkt_id = frame[5]
+    if pkt_id not in (0x02, 0x06):
+        return None
+    header_len = frame[6]
+    if header_len < 10 or 6 + header_len > len(frame):
+        return None
+    flags = frame[7]
+    crc_ok = bool(flags & 0x01)
+    channel = frame[8]
+    pdu_start = 6 + header_len
+    adv_addr = None
+    is_data = pkt_id == 0x06
+    if not is_data and len(frame) >= pdu_start + 12:
+        # Access Address (4B) + PDU Header (2B) + AdvA (6B LE)
+        aa = int.from_bytes(frame[pdu_start:pdu_start + 4], "little")
+        if aa == 0x8E89BED6:
+            pdu_type = frame[pdu_start + 4] & 0x0F
+            # ADV_IND(0), ADV_DIRECT_IND(1), ADV_NONCONN_IND(2), SCAN_RSP(4), ADV_SCAN_IND(6)
+            if pdu_type in (0, 1, 2, 4, 6):
+                adva = frame[pdu_start + 6:pdu_start + 12]
+                adv_addr = ":".join(f"{b:02X}" for b in reversed(adva))
+    return {
+        "pkt_id": pkt_id,
+        "crc_ok": crc_ok,
+        "channel": channel,
+        "is_data": is_data,
+        "adv_addr": adv_addr,
+    }
+
+
+def _safe_close_serial(ser):
+    if ser is None:
+        return
+    try:
+        ser.reset_output_buffer()
+    except Exception:
+        pass
+    try:
+        ser.reset_input_buffer()
+    except Exception:
+        pass
+    try:
+        ser.close()
+    except Exception:
+        pass
+
+
+def _probe_nrf_port(serial_mod, candidates, preferred_baud):
+    bauds = [preferred_baud]
+    if 460800 not in bauds:
+        bauds.append(460800)
+    errors = []
+
+    # Pass 1: passive listen (zero writes) so idle/unresponsive CDC ports
+    # never trigger kernel tcdrain() hangs during close().
+    for port in candidates:
+        for baud in bauds:
+            ser = None
+            try:
+                ser = serial_mod.Serial(
+                    port,
+                    baudrate=baud,
+                    timeout=0.2,
+                    write_timeout=0.5,
+                    rtscts=False,
+                    dsrdtr=False,
+                )
+                try:
+                    ser.dtr = True
+                    ser.rts = True
+                except OSError:
+                    pass
+                state = {"cur": None, "esc": False}
+                valid_frames = []
+                deadline = time.monotonic() + 0.4
+                while time.monotonic() < deadline:
+                    chunk = ser.read(1024)
+                    if chunk:
+                        for f in _nrf_feed_slip(state, chunk):
+                            if f[5] in (0x02, 0x06):
+                                valid_frames.append(f)
+                        if valid_frames:
+                            return ser, port, baud, valid_frames
+                _safe_close_serial(ser)
+            except Exception as exc:
+                _safe_close_serial(ser)
+                errors.append(f"{port}@{baud} (passive): {exc}")
+
+    # Pass 2: active wake via REQ_SCAN_CONT if no port was already streaming.
+    for port in candidates:
+        for baud in bauds:
+            ser = None
+            try:
+                ser = serial_mod.Serial(
+                    port,
+                    baudrate=baud,
+                    timeout=0.25,
+                    write_timeout=0.35,
+                    rtscts=False,
+                    dsrdtr=False,
+                )
+                try:
+                    ser.dtr = True
+                    ser.rts = True
+                except OSError:
+                    pass
+                try:
+                    ser.write(_nrf_make_cmd(0x07, b"", 0))
+                except Exception:
+                    pass
+                state = {"cur": None, "esc": False}
+                valid_frames = []
+                deadline = time.monotonic() + 0.7
+                while time.monotonic() < deadline:
+                    chunk = ser.read(1024)
+                    if chunk:
+                        for f in _nrf_feed_slip(state, chunk):
+                            if f[5] in (0x02, 0x06):
+                                valid_frames.append(f)
+                        if valid_frames:
+                            return ser, port, baud, valid_frames
+                _safe_close_serial(ser)
+                errors.append(f"{port}@{baud}: no valid nRF Sniffer frames")
+            except Exception as exc:
+                _safe_close_serial(ser)
+                errors.append(f"{port}@{baud}: {exc}")
+    raise RuntimeError("No responsive Nordic nRF Sniffer UART found (" + "; ".join(errors) + ")")
+
+
+def _cmd_sniffer(args):
+    import glob as _glob
+    _install_signal_handlers()
+    try:
+        import serial as serial_mod
+    except ImportError as exc:
+        log("sniffer_error", error=f"pyserial not available: {exc}")
+        return 1
+
+    candidates = []
+    if args.port:
+        candidates.append(args.port.strip())
+    if args.ports:
+        for item in args.ports.split(","):
+            p = item.strip()
+            if p and p not in candidates:
+                candidates.append(p)
+    if not candidates:
+        candidates = sorted(_glob.glob("/dev/ttyACM*")) + sorted(_glob.glob("/dev/ttyUSB*"))
+    if not candidates:
+        log("sniffer_error", error="No /dev/ttyACM* or /dev/ttyUSB* serial ports found")
+        return 1
+
+    target = (args.target or "").strip().upper()
+    addr_type = args.addr_type or "public"
+    duration = max(5, min(600, int(args.duration or 30)))
+    out_path = Path(args.output)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    ser = None
+    fp = None
+    counter = 1
+    try:
+        ser, port, baud, initial_frames = _probe_nrf_port(serial_mod, candidates, int(args.baud or 1000000))
+        if target:
+            mac_bytes = bytes(int(part, 16) for part in target.split(":"))
+            atype_byte = 1 if addr_type == "random" else 0
+            # REQ_FOLLOW (0x00): 6-byte address MSB-first + addr_type + follow_only_adv(0)
+            payload = mac_bytes + bytes([atype_byte, 0x00])
+            try:
+                ser.write(_nrf_make_cmd(0x00, payload, counter))
+                counter += 1
+            except Exception as exc:
+                log("sniffer_warn", warning=f"REQ_FOLLOW write warning: {exc}")
+            initial_frames = []
+        else:
+            try:
+                ser.write(_nrf_make_cmd(0x07, b"", counter))
+                counter += 1
+            except Exception:
+                pass
+
+        fp = open(out_path, "wb")
+        # PCAP global header: LINKTYPE_NORDIC_BLE = 272
+        pcap_hdr = struct.pack("<IHHiIII", 0xA1B2C3D4, 2, 4, 0, 0, 65535, 272)
+        fp.write(pcap_hdr)
+        fp.flush()
+
+        packets = 0
+        adv_packets = 0
+        data_packets = 0
+        crc_ok_cnt = 0
+        crc_err_cnt = 0
+        unique_devs = set()
+        total_bytes = len(pcap_hdr)
+
+        def write_frame(frame: bytes):
+            nonlocal packets, adv_packets, data_packets, crc_ok_cnt, crc_err_cnt, total_bytes
+            info = _nrf_parse_pkt_info(frame)
+            if info is None:
+                return
+            rec = b"\x00" + frame
+            now_ns = time.time_ns()
+            sec = now_ns // 1_000_000_000
+            usec = (now_ns % 1_000_000_000) // 1000
+            hdr = struct.pack("<IIII", sec, usec, len(rec), len(rec))
+            fp.write(hdr)
+            fp.write(rec)
+            packets += 1
+            total_bytes += len(hdr) + len(rec)
+            if info["is_data"]:
+                data_packets += 1
+            else:
+                adv_packets += 1
+            if info["crc_ok"]:
+                crc_ok_cnt += 1
+            else:
+                crc_err_cnt += 1
+            if info["adv_addr"] and len(unique_devs) < 2000:
+                unique_devs.add(info["adv_addr"])
+
+        for f in initial_frames:
+            write_frame(f)
+
+        log("sniffer_ready", port=port, baud=baud, output=str(out_path),
+            target=target, addr_type=addr_type, duration=duration)
+
+        state = {"cur": None, "esc": False}
+        deadline = time.monotonic() + duration
+        last_emit = time.monotonic()
+        reason = "duration_elapsed"
+
+        while time.monotonic() < deadline:
+            try:
+                stopped(args)
+            except (StopRequested, RuntimeError):
+                reason = "stopped"
+                break
+            chunk = ser.read(2048)
+            if chunk:
+                for f in _nrf_feed_slip(state, chunk):
+                    write_frame(f)
+            now_mono = time.monotonic()
+            if now_mono - last_emit >= 1.0:
+                fp.flush()
+                log("sniffer_stats",
+                    packets=packets, adv_packets=adv_packets, data_packets=data_packets,
+                    crc_ok=crc_ok_cnt, crc_err=crc_err_cnt,
+                    unique_devices=len(unique_devs), bytes=total_bytes)
+                last_emit = now_mono
+
+        fp.flush()
+        log("sniffer_stats",
+            packets=packets, adv_packets=adv_packets, data_packets=data_packets,
+            crc_ok=crc_ok_cnt, crc_err=crc_err_cnt,
+            unique_devices=len(unique_devs), bytes=total_bytes)
+        log("sniffer_stopped", reason=reason, packets=packets, bytes=total_bytes, output=str(out_path))
+        return 0
+    except KeyboardInterrupt:
+        if fp is not None:
+            try:
+                fp.flush()
+            except Exception:
+                pass
+        log("sniffer_stopped", reason="interrupted", output=str(out_path))
+        return 0
+    except Exception as exc:
+        log("sniffer_error", error=_format_error(exc))
+        return 1
+    finally:
+        if fp is not None:
+            try:
+                fp.close()
+            except Exception:
+                pass
+        if ser is not None:
+            _safe_close_serial(ser)
+
+
 def main(argv=None):
     _configure_logging()
     parser = _build_parser()
@@ -1817,6 +2170,8 @@ def main(argv=None):
         return _cmd_gatt_inspect(args)
     if args.command == "fixture":
         return _cmd_fixture(args)
+    if args.command == "sniffer":
+        return _cmd_sniffer(args)
     if args.command in _SYNC_WORKLOADS or args.command in _ASYNC_WORKLOADS:
         return _run_workload(args.command, args)
 
