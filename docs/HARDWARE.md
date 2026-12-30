@@ -13,11 +13,11 @@
 | 档位 | 硬件组成（示例标识/颜色） | 固件要求 | 覆盖能力 |
 | --- | --- | --- | --- |
 | **L1 · 基础版（1 卡）** | 1 × 外置 **USB 双模蓝牙 5.x Dongle**（如 `V5.0` 双模卡；新购推荐 Realtek RTL8761B/BW） | 免刷（出厂标准 HCI 固件） | 测外部设备：扫描、SDP/GATT 识别、全部 8 类 BR/EDR + BLE 用例（串行）、`btmon` HCI 抓包 |
-| **L2 · 标准自闭环版（2 卡，主推）** | L1 + 1 × **nRF52840 Dongle**（如**红色**板子） | **Zephyr `hci_usb`**（枚举为 `2fe3:000b`；第三方无外部 32.768 kHz 晶振板须加 `CONFIG_CLOCK_CONTROL_NRF_K32SRC_RC=y`） | **完整跑通 `Bluetooth_Test_Tool` 全部功能**：双模卡主测，红色 nRF52840 专职承载内置 BLE Fixture 做本机闭环测试 |
-| **L3 · 专业空口抓包版（3 卡）** | L2 + 1 × **第 2 块 nRF52840 Dongle**（如**蓝色** PCA10059） | **Nordic `nRF Sniffer for Bluetooth LE`** | L2 全部能力 + **独立空口 OTA 抓包**（配合 Wireshark 分析重传、空口丢包、连接参数与加密流程） |
+| **L2 · 标准自闭环版（2 卡，主推）** | L1 + 1 × **nRF52840 Dongle** | **Zephyr `hci_usb`**（枚举为 `2fe3:000b`；无外部 32.768 kHz 晶振兼容板须加 `CONFIG_CLOCK_CONTROL_NRF_K32SRC_RC=y`） | **完整跑通 `Bluetooth_Test_Tool` 全部功能**：双模卡主测，nRF52840 专职承载内置 BLE Fixture 做本机闭环测试 |
+| **L3 · 专业空口抓包版（3 卡）** | L2 + 1 × **第 2 块 nRF52840 Dongle**（如 Nordic PCA10059） | **Nordic `nRF Sniffer for Bluetooth LE`** | L2 全部能力 + **独立空口 OTA 抓包**（配合 Wireshark 分析重传、空口丢包、连接参数与加密流程） |
 | **L3+ · 完整实验室四件套（4 卡）** | L3 + 1 × **CSR 4.0 USB Dongle** | 免刷（出厂标准 HCI 固件） | L3 全部能力 + **独立 BR/EDR 副卡**（可与 5.x 双模并行测 BR/EDR、兼容性对比或充当临时 BR/EDR 目标） |
 
-> 常见颜色标记建议：用**不同颜色外壳/贴纸**区分角色（例如：**红色** nRF52840 = Zephyr `hci_usb` 控制器；**蓝色** nRF52840 = `nRF Sniffer` 空口抓包），避免插错固件。
+> 角色标记建议：多块同型号 nRF52840 建议使用标签或贴纸区分角色（如 `Zephyr hci_usb` 控制器 vs. `nRF Sniffer` 空口抓包），避免混插。
 
 ## 适配器角色与独占
 
@@ -48,7 +48,7 @@
 
 ### Zephyr `hci_usb` 编译与刷机配方（第三方无外部 32.768 kHz 晶振板）
 
-**适用**：红色/第三方 nRF52840 Dongle 或自定义 nRF52840 板，板上**没有**外部 32.768 kHz 晶振。典型症状：刷默认 `hci_usb` 后能枚举为 `hciN`（`2fe3:000b`）、Fixture 显示 `fixture_ready`，但另一只适配器收不到任何广播/扫描报文，`btmon` 中 0 条 TX/RX LE Advertising Report——这是 LFCLK 晶振失配，不是蓝牙芯片或工具故障。
+**适用**：无外部 32.768 kHz 晶振的第三方 nRF52840 Dongle 或自定义 nRF52840 板。典型症状：刷默认 `hci_usb` 后能枚举为 `hciN`（`2fe3:000b`）、Fixture 显示 `fixture_ready`，但另一只适配器收不到任何广播/扫描报文，`btmon` 中 0 条 TX/RX LE Advertising Report——这是 LFCLK 晶振失配，不是蓝牙芯片或工具故障。
 
 #### 1. 准备 Zephyr 工作区
 
@@ -126,7 +126,7 @@ curl -s http://127.0.0.1:18081/api/v1/adapters \
 
 | 设备 | VID:PID / 匹配规则 | `kind` | 容器内串口 | 用途与注意 |
 | --- | --- | --- | --- | --- |
-| Nordic nRF Sniffer for Bluetooth LE（蓝色 nRF52840 PCA10059） | `1915:522a`，或 product 含 `nRF Sniffer` | `nrf-sniffer-ble` | 通常 `/dev/ttyACM0`（控制）+ `/dev/ttyACM1`（抓包数据），以实际枚举为准 | 独立 BLE 空口抓包，配合 Wireshark extcap；**不是 `hciN`**，不能用于扫描/测试 |
+| Nordic nRF Sniffer for Bluetooth LE（如 PCA10059） | `1915:522a`，或 product 含 `nRF Sniffer` | `nrf-sniffer-ble` | 通常 `/dev/ttyACM0`（控制）+ `/dev/ttyACM1`（抓包数据），以实际枚举为准 | 独立 BLE 空口抓包，配合 Wireshark extcap；**不是 `hciN`**，不能用于扫描/测试 |
 | Ubertooth One | `1d50:6002` | `ubertooth` | `/dev/ttyACM*` / `/dev/ttyUSB*`（视固件） | 2.4 GHz 空口嗅探/分析；独立旁路设备，不是 `hciN` |
 | TI CC1352 / CC2652 Sniffle | VID `0451` 且 product 含 `CC1352`/`CC2652`，或 product 含 `sniffle` | `ti-sniffle` | `/dev/ttyACM*`（CDC ACM） | BLE 空口抓包（Sniffle 固件）；独立旁路设备，不是 `hciN` |
 
@@ -149,7 +149,7 @@ curl -s http://127.0.0.1:18081/api/v1/adapters \
 
 - 只有一块双模适配器（L1）：所有用例串行执行，测试期间等待任务结束。
 - 双模 5.x + Zephyr nRF52840（L2 主推）：双模卡负责扫描、BR/EDR 与 BLE 主测，nRF52840 专职承载内置 BLE Fixture，插上即用零手动配置。
-- 双模 5.x + Zephyr nRF52840 + Sniffer nRF52840（L3）：边跑测试边用蓝色 Sniffer + Wireshark 记录空口包，交叉核对丢包/重传/加密过程。
+- 双模 5.x + Zephyr nRF52840 + Sniffer nRF52840（L3）：边跑测试边用 nRF52840 Sniffer + Wireshark 记录空口包，交叉核对丢包/重传/加密过程。
 - 四件套（L3+）：多出的 CSR 4.0 用于 BR/EDR 独立副卡或临时 BR/EDR 目标对端。启动 BR/EDR 目标测试前确认目标处于可连接/可发现状态。
 
 ## 内置 BLE Fixture 模式

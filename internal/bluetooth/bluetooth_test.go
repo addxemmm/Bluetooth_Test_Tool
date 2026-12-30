@@ -762,7 +762,7 @@ func TestAdapterFirmwareAndPurposeProfiles(t *testing.T) {
 				SupportedSettings: map[string]bool{"le": true, "advertising": true},
 			},
 			wantFWSub:   "Zephyr hci_usb",
-			wantWarnSub: "K32SRC_RC",
+			wantWarnSub: "",
 			wantAction:  "fixture",
 		},
 		{

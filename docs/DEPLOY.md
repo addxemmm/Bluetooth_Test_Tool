@@ -298,7 +298,7 @@ $COMPOSE up -d
 
 ### 7.3 第三方 nRF52840 枚举为 `hciN` 且 Fixture ready，但 `btmon` 看不到任何 TX/RX 广播
 
-**现象**：红色/第三方 nRF52840 Dongle 刷了 Zephyr `hci_usb` 后，`lsusb` 看到 `2fe3:000b`，`/api/v1/adapters` 中为 `ble-only`，内置 Fixture 启动到 `fixture_ready` 并显示目标地址；但另一只适配器扫描不到设备，或运行期间 `capture.btsnoop` / `btmon` 中 0 条 LE Advertising Report、0 TX/RX 广播包。
+**现象**：第三方 nRF52840 Dongle 刷了 Zephyr `hci_usb` 后，`lsusb` 看到 `2fe3:000b`，`/api/v1/adapters` 中为 `ble-only`，内置 Fixture 启动到 `fixture_ready` 并显示目标地址；但另一只适配器扫描不到设备，或运行期间 `capture.btsnoop` / `btmon` 中 0 条 LE Advertising Report、0 TX/RX 广播包。
 
 **根因**：**LFCLK（32.768 kHz 低频时钟）晶振失配**。第三方 nRF52840 板通常没有外部 32.768 kHz 晶振，而 Zephyr 默认/板级配置可能仍选择外部 XTAL 作为蓝牙控制器低频时钟，导致空口定时不成立（控制器自身能枚举、能响应 HCI，但射频没有有效广播/扫描）。
 
@@ -315,11 +315,11 @@ $COMPOSE up -d
 3. 重新枚举后验证：`GET /api/v1/adapters` 中该卡 `transport_mode=ble-only`、`detected_role=ble-fixture-host`；用另一只适配器扫描应能看到 `BTFixture`，`btmon` 中应出现 LE Advertising Report 与 ACL/ATT 流量。
 4. 物理层配合：两块 dongle 不要紧贴同一组 USB 口，使用 20–50 cm USB 2.0 延长线拉开天线间距，降低 2.4 GHz 干扰导致的建链超时。
 
-> 官方 `nRF52840 Dongle`（PCA10059，蓝色）带外部 32.768 kHz 晶振，使用官方板级目标时无需 RC 覆盖；若仍有问题先确认刷入的确实是 Zephyr `hci_usb` 而非 `nRF52 Connectivity`。
+> 官方 `nRF52840 Dongle`（PCA10059）带外部 32.768 kHz 晶振，使用官方板级目标时无需 RC 覆盖；若仍有问题先确认刷入的确实是 Zephyr `hci_usb` 而非 `nRF52 Connectivity`。
 
-### 7.4 蓝色 nRF52840 Sniffer（`1915:522a`）的 `/dev/ttyACM0`、`/dev/ttyACM1` 与容器内 `tshark`
+### 7.4 nRF52840 Sniffer（`1915:522a`）的 `/dev/ttyACM0`、`/dev/ttyACM1` 与容器内 `tshark`
 
-**现象/用法**：蓝色 nRF52840 刷入 Nordic `nRF Sniffer for Bluetooth LE` 后插入宿主机，`lsusb` 显示 `1915:522a`；Linux 下会枚举出两个 CDC ACM 串口（通常为 `/dev/ttyACM0` 与 `/dev/ttyACM1`，分别用于控制与抓包数据，编号以实际为准）。它**不会**出现在 `adapters`（不是 `hciN`），而是在 `GET /api/v1/adapters` 与 `GET /api/v1/system` 的 `sniffers` 中显示：
+**现象/用法**：nRF52840 刷入 Nordic `nRF Sniffer for Bluetooth LE` 后插入宿主机，`lsusb` 显示 `1915:522a`；Linux 下会枚举出两个 CDC ACM 串口（通常为 `/dev/ttyACM0` 与 `/dev/ttyACM1`，分别用于控制与抓包数据，编号以实际为准）。它**不会**出现在 `adapters`（不是 `hciN`），而是在 `GET /api/v1/adapters` 与 `GET /api/v1/system` 的 `sniffers` 中显示：
 
 ```json
 {

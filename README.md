@@ -94,19 +94,19 @@ flowchart LR
 
 - **主机**：x86_64 Linux（推荐 Ubuntu 22.04/24.04 宿主机；镜像固定基于 `ubuntu:24.04`），Docker 24+ 与 Docker Compose v2；宿主机需运行 `bluetoothd`，适配器未被 `rfkill` 阻塞。容器以 `network_mode: host`、`privileged: true` 运行，挂载 `/dev:/dev`、`/dev/bus/usb`、`/run/dbus` 与 `bt-data:/data`。
 - **默认仅使用外置 USB Dongle（`BT_EXTERNAL_ONLY=true`）**：后端通过 sysfs（USB `removable=fixed` 与非 USB 总线）**自动忽略主机板载/内置蓝牙**（在 `ignored_internal` 中透明列出），并结合 `btmgmt info` 自动识别每块外接卡是 **双模（`dual`）** 还是 **仅 BLE（`ble-only`）**，进而自动分配主测卡与 Fixture 承载卡、控制各测试项是否可用（`capabilities` 字段给出逐用例可用性与推荐适配器）。
-- **自动发现的串口 OTA 嗅探器**：蓝色 nRF52840 Sniffer（`1915:522a`）、Ubertooth One（`1d50:6002`）与 TI CC1352/CC2652 Sniffle 等 USB 串口旁路抓包设备不会作为 `hciN` 出现，但会在 `/api/v1/adapters`、`/api/v1/system` 的 `sniffers` 字段与系统页/硬件页展示其 VID:PID 与 `/dev/ttyACM*` 端口；`/dev:/dev` 挂载保证容器内可直接访问热插拔的串口设备。
+- **自动发现的串口 OTA 嗅探器**：nRF52840 Sniffer（`1915:522a`）、Ubertooth One（`1d50:6002`）与 TI CC1352/CC2652 Sniffle 等 USB 串口旁路抓包设备不会作为 `hciN` 出现，但会在 `/api/v1/adapters`、`/api/v1/system` 的 `sniffers` 字段与系统页/硬件页展示其 VID:PID 与 `/dev/ttyACM*` 端口；`/dev:/dev` 挂载保证容器内可直接访问热插拔的串口设备。
 
 ### 推荐硬件套装分级（按需选购 / 拿取）
 
 | 套装档位 | 包含硬件（对应实物颜色/标识） | 刷什么固件 | 能跑哪些功能 |
 | --- | --- | --- | --- |
 | **L1 · 基础版（1 卡）** | 1 × **USB 双模蓝牙 5.x Dongle**（如 `V5.0` 双模卡；新购推荐 Realtek RTL8761B/BW） | 免刷（出厂标准 HCI 固件） | 只测外部目标：扫描、SDP/GATT 识别、全部 8 类 BR/EDR + BLE 用例（串行）+ `btmon` HCI 抓包 |
-| **L2 · 标准自闭环版（2 卡，主推）** | L1 + 1 × **nRF52840 Dongle**（如**红色**板子） | **Zephyr `hci_usb`**（枚举为 `2fe3:000b` 标准 `hciN`，纯 BLE） | **跑满 `Bluetooth_Test_Tool` 全部功能**：双模卡主测，红色 nRF52840 专门承载内置「BLE Fixture 模式」，本机即可闭环压测 `ble-write-command` 等全部 BLE 用例 |
-| **L3 · 专业空口抓包版（3 卡）** | L2 + 1 × **第 2 块 nRF52840 Dongle**（如**蓝色** PCA10059） | **Nordic `nRF Sniffer for Bluetooth LE`** | L2 全部功能 + **独立空口 OTA 抓包**（配合 Wireshark 看丢包、重传、连接参数与配对加密；不作为 `hciN` 接入工具） |
+| **L2 · 标准自闭环版（2 卡，主推）** | L1 + 1 × **nRF52840 Dongle** | **Zephyr `hci_usb`**（枚举为 `2fe3:000b` 标准 `hciN`，纯 BLE） | **跑满 `Bluetooth_Test_Tool` 全部功能**：双模卡主测，nRF52840 专门承载内置「BLE Fixture 模式」，本机即可闭环压测 `ble-write-command` 等全部 BLE 用例 |
+| **L3 · 专业空口抓包版（3 卡）** | L2 + 1 × **第 2 块 nRF52840 Dongle**（如 Nordic PCA10059） | **Nordic `nRF Sniffer for Bluetooth LE`** | L2 全部功能 + **独立空口 OTA 抓包**（配合 Wireshark 看丢包、重传、连接参数与配对加密；不作为 `hciN` 接入工具） |
 | **L3+ · 完整实验室四件套（4 卡）** | L3 + 1 × **CSR 4.0 USB Dongle** | 免刷（出厂标准 HCI 固件） | L3 全部功能 + **BR/EDR 独立副卡**（可与 5.x 双模卡并行跑 BR/EDR 任务、老芯片兼容性对比，或临时充当 BR/EDR 被测对端） |
 
 > **nRF52840 固件避坑**：同一块 nRF52840 只能刷一种固件——
-> 1. **Zephyr `hci_usb`**（本工具 Fixture 必刷）：枚举为 `2fe3:000b` 标准 `hciN`（`ble-only`），直接被工具识别。第三方无外部 32.768 kHz 晶振的 nRF52840 板（如红色 dongle 板）必须用 `CONFIG_CLOCK_CONTROL_NRF_K32SRC_RC=y` 重新编译刷写；否则可能枚举为 `hciN` 且 `fixture_ready` 成功，但 `btmon` 看不到任何 TX/RX 广播报文。
+> 1. **Zephyr `hci_usb`**（本工具 Fixture 必刷）：枚举为 `2fe3:000b` 标准 `hciN`（`ble-only`），直接被工具识别。未焊接外部 32.768 kHz 晶振的 nRF52840 兼容板需启用 `CONFIG_CLOCK_CONTROL_NRF_K32SRC_RC=y` 重新编译刷写；否则可能枚举为 `hciN` 且 `fixture_ready` 成功，但 `btmon` 看不到任何 TX/RX 广播报文。
 > 2. **`nRF Sniffer for Bluetooth LE`**（空口抓包用）：仅出串口（`/dev/ttyACM*`）给 Wireshark extcap，**不会出现 `hciN`**，需单独一块板子；工具会在 `sniffers` 字段自动识别。
 > 3. **`nRF52 Connectivity`**（不要刷）：仅供 nRF Connect 串口 API 使用，本工具无法识别。
 >
@@ -314,7 +314,7 @@ Compose 将 `/dev:/dev`、`/dev/bus/usb:/dev/bus/usb` 与 `/run/dbus:/run/dbus` 
 **Q1：为什么宿主机自带的板载蓝牙没有出现在适配器列表里？**
 默认 `BT_EXTERNAL_ONLY=true` 会按 sysfs 位置自动忽略主机内置/板载控制器（USB `removable=fixed` 或非 USB 总线），并透过 `ignored_internal` 字段与系统页提示透明展示。插入外置可插拔 USB 蓝牙 Dongle 后刷新即可；如需临时使用板载蓝牙，在 `.env` 设置 `BT_EXTERNAL_ONLY=false` 后重建容器。
 
-**Q2：第三方 nRF52840（例如红色板子）已经枚举为 `hciN`，Fixture 也显示 `fixture_ready`，但另一只适配器扫描不到它或 `btmon` 看不到任何 TX/RX 广播报文？**
+**Q2：第三方 nRF52840 兼容板已经枚举为 `hciN`，Fixture 也显示 `fixture_ready`，但另一只适配器扫描不到它或 `btmon` 看不到任何 TX/RX 广播报文？**
 这是典型的 32.768 kHz 低频时钟（LFCLK）失配：第三方板子通常没有外部 32.768 kHz 晶振，而默认 Zephyr 配置可能按外部晶振工作，导致 BLE 射频定时不成立——蓝牙控制器自身看起来正常，但空口没有可用载波。重新编译刷写 Zephyr `hci_usb` 并在 `prj.conf`/overlay 中加入 `CONFIG_CLOCK_CONTROL_NRF_K32SRC_RC=y`（必要时搭配 `CONFIG_CLOCK_CONTROL_NRF_K32SRC_ACCURACY=2`）即可修复；官方带晶振的 PCA10059 板无需此项。完整构建/DFU 步骤见 [docs/HARDWARE.md](docs/HARDWARE.md)，排障步骤见 [docs/DEPLOY.md](docs/DEPLOY.md)。
 
 **Q3：对 Android/MIUI 目标执行 `l2ping` 丢包 100%，但 ACL 连接是成功的，为什么？**

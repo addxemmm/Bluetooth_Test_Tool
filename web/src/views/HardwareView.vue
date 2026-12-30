@@ -125,19 +125,19 @@ const kits = [
     tier: 'L2',
     nameZh: '标准自闭环版 2 卡（主推）',
     nameEn: 'Standard loopback · 2 dongles (recommended)',
-    hwZh: 'L1 + 1 × nRF52840 Dongle（如红色板子）',
-    hwEn: 'L1 + 1 × nRF52840 dongle (e.g. red board)',
+    hwZh: 'L1 + 1 × nRF52840 Dongle',
+    hwEn: 'L1 + 1 × nRF52840 dongle',
     fwZh: 'Zephyr hci_usb（枚举为 2fe3:000b 标准 hciN，纯 BLE）',
     fwEn: 'Zephyr hci_usb (enumerates as 2fe3:000b standard hciN, BLE-only)',
-    capZh: '完整功能：双模卡主测，红色 nRF52840 专职承载内置 BLE Fixture，本机闭环执行 ble-write-command 等全部 BLE 用例',
-    capEn: 'Full feature coverage: dual-mode dongle runs tests while the red nRF52840 hosts the built-in BLE fixture for local loopback (ble-write-command and all BLE cases)',
+    capZh: '完整功能：双模卡主测，nRF52840 专职承载内置 BLE Fixture，本机闭环执行 ble-write-command 等全部 BLE 用例',
+    capEn: 'Full feature coverage: dual-mode dongle runs tests while nRF52840 hosts the built-in BLE fixture for local loopback (ble-write-command and all BLE cases)',
   },
   {
     tier: 'L3',
     nameZh: '专业空口抓包版 3 卡',
     nameEn: 'Pro OTA capture · 3 dongles',
-    hwZh: 'L2 + 1 × 第 2 块 nRF52840 Dongle（如蓝色 PCA10059）',
-    hwEn: 'L2 + 1 × second nRF52840 dongle (e.g. blue PCA10059)',
+    hwZh: 'L2 + 1 × 第 2 块 nRF52840 Dongle（如 Nordic PCA10059）',
+    hwEn: 'L2 + 1 × second nRF52840 dongle (e.g. Nordic PCA10059)',
     fwZh: 'Nordic nRF Sniffer for Bluetooth LE',
     fwEn: 'Nordic nRF Sniffer for Bluetooth LE',
     capZh: 'L2 全部能力 + 独立空口 OTA 抓包（配合 Wireshark 分析重传、空口丢包、连接参数与加密流程；不作为 hciN 接入工具）',
@@ -339,8 +339,8 @@ const kits = [
     <div class="notice warning mb">
       <span class="notice-mark"><AppIcon name="alert" :size="14" /></span>
       <div>
-        <strong>{{ L('排障：第三方 nRF52840（红板）Zephyr hci_usb 收不到广播/扫描包', 'Troubleshooting: 3rd-party nRF52840 (red board) Zephyr hci_usb receives no advertising/scan packets') }}</strong>
-        <p>{{ L('部分第三方 nRF52840（红板）未焊接外部 32.768 kHz 晶振。若 hciN 已正常枚举、fixture_ready 成功，但另一只适配器始终收到 0 条广播/扫描包，请重新编译并烧录 Zephyr ', 'Some 3rd-party nRF52840 (red) boards have no external 32.768 kHz crystal. If hciN enumerates and fixture_ready succeeds yet the other adapter receives 0 advertising/scan packets, rebuild and flash the Zephyr ') }}<code>hci_usb</code>{{ L(' 固件，并启用 ', ' firmware with ') }}<code>CONFIG_CLOCK_CONTROL_NRF_K32SRC_RC=y</code>{{ L('（内部 RC 时钟替代外部 XTAL）；同时用 20–50 cm 的 USB 2.0 延长线把各 dongle 分开摆放，避免 2.4 GHz 近场干扰。', ' (internal RC clock instead of external XTAL). Also separate dongles with a 20–50 cm USB 2.0 extension cable to avoid 2.4 GHz near-field interference.') }}</p>
+        <strong>{{ L('排障：部分 nRF52840 兼容板刷写 Zephyr hci_usb 后收不到广播/扫描包', 'Troubleshooting: nRF52840 boards without an external 32.768 kHz crystal') }}</strong>
+        <p>{{ L('部分第三方 nRF52840 兼容板未焊接外部 32.768 kHz 晶振。若 hciN 已正常枚举、fixture_ready 成功，但另一只适配器始终收到 0 条广播/扫描包，请重新编译并烧录 Zephyr ', 'Some nRF52840-compatible boards have no external 32.768 kHz crystal. If hciN enumerates and fixture_ready succeeds yet the other adapter receives 0 advertising/scan packets, rebuild and flash the Zephyr ') }}<code>hci_usb</code>{{ L(' 固件，并启用 ', ' firmware with ') }}<code>CONFIG_CLOCK_CONTROL_NRF_K32SRC_RC=y</code>{{ L('（内部 RC 时钟替代外部 XTAL）；同时用 20–50 cm 的 USB 2.0 延长线把各 dongle 分开摆放，避免 2.4 GHz 近场干扰。', ' (internal RC clock instead of external XTAL). Also separate dongles with a 20–50 cm USB 2.0 extension cable to avoid 2.4 GHz near-field interference.') }}</p>
       </div>
     </div>
 

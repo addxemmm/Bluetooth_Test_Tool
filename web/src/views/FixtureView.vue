@@ -275,7 +275,7 @@ onUnmounted(() => {
           <span class="notice-mark"><AppIcon name="info" :size="14" /></span>
           <div>
             <strong>{{ L('排障提示：主测适配器发现不了 BTFixture', 'Troubleshooting: primary adapter cannot discover BTFixture') }}</strong>
-            <p>{{ L('若主测适配器扫描不到 Fixture 广播，请确认 nRF52840 的 Zephyr ', 'If the primary adapter cannot discover the fixture broadcast, check that the nRF52840 Zephyr ') }}<code>hci_usb</code>{{ L(' 固件使用 ', ' firmware uses ') }}<code>CONFIG_CLOCK_CONTROL_NRF_K32SRC_RC=y</code>{{ L('（适用于未焊接外部 32.768 kHz 晶振的第三方红板，改用内部 RC 时钟），并用 20–50 cm 的 USB 2.0 延长线把适配器分开放置。', ' (for 3rd-party red boards without an external 32.768 kHz crystal, using the internal RC clock), and separate adapters with a 20–50 cm USB 2.0 extension cable.') }}</p>
+            <p>{{ L('若主测适配器扫描不到 Fixture 广播，请确认无外部 32.768 kHz 晶振的 nRF52840 兼容板已启用 ', 'If the primary adapter cannot discover the fixture broadcast, verify that any nRF52840 board without an external 32.768 kHz crystal runs Zephyr ') }}<code>CONFIG_CLOCK_CONTROL_NRF_K32SRC_RC=y</code>{{ L(' 编译 Zephyr ', ' when building ') }}<code>hci_usb</code>{{ L(' 固件，并用 20–50 cm USB 2.0 延长线将适配器分开放置。', ' firmware, and separate adapters with a 20–50 cm USB 2.0 extension cable.') }}</p>
           </div>
         </div>
 

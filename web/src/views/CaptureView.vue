@@ -911,7 +911,7 @@ onUnmounted(stopSnifferPolling)
           </label>
           <label class="field">
             <span>{{ L('备注标签（可选）', 'Label (optional)') }}</span>
-            <input v-model="otaForm.label" maxlength="80" :placeholder="L('例如：Mi10-BLE-配对抓包', 'e.g. pairing-audit')" :disabled="snifferRunning" />
+            <input v-model="otaForm.label" maxlength="80" :placeholder="L('例如：BLE-配对抓包', 'e.g. pairing-audit')" :disabled="snifferRunning" />
           </label>
         </div>
 

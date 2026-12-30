@@ -303,7 +303,7 @@ onMounted(load)
           </table>
         </div>
         <div v-else class="empty">
-          {{ L('未检测到独立空口 Sniffer。蓝色 nRF52840 等 OTA 嗅探器（如 1915:522a）会显示在这里，而不会出现在上方 hciN 适配器列表中。', 'No standalone OTA sniffer detected. OTA sniffers such as the blue nRF52840 (1915:522a) appear here, not in the hciN adapter list above.') }}
+          {{ L('未检测到独立空口 Sniffer。nRF52840 Sniffer（1915:522a）等独立 OTA 嗅探器会显示在这里，而不会出现在上方 hciN 适配器列表中。', 'No standalone OTA sniffer detected. OTA sniffers such as the nRF52840 Sniffer (1915:522a) appear here, not in the hciN adapter list above.') }}
         </div>
       </div>
 

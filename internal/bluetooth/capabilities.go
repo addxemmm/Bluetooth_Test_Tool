@@ -287,8 +287,6 @@ func describeAdapterProfile(a *Adapter, ignored bool) {
 		a.PurposeEN = "Dedicated BLE controller / built-in BLE Fixture host: hosts the built-in BLE Fixture peripheral for loopback testing with your primary dongle, or runs BLE-only scans and GATT tests; BR/EDR is not supported."
 		a.UsageHintZH = "怎么用：进入「BLE Fixture 模式」选择此卡启动靶机，再使用双模主测卡执行 ble-read / ble-write / ble-write-command 闭环压测；或直接作为 BLE 扫描/测试卡使用。"
 		a.UsageHintEN = "How to use: open BLE Fixture Mode to host the fixture on this adapter, then run ble-read / ble-write / ble-write-command from your dual-mode primary adapter."
-		a.WarningZH = "第三方 nRF52840（红板）若未焊接外部 32.768 kHz 晶振，启动 Fixture 后对端可能收到 0 条广播；此时需改刷启用 CONFIG_CLOCK_CONTROL_NRF_K32SRC_RC=y 的 Zephyr hci_usb 固件。"
-		a.WarningEN = "If a 3rd-party nRF52840 (red board) lacks an external 32.768 kHz crystal, peers may receive 0 advertisements; reflash Zephyr hci_usb with CONFIG_CLOCK_CONTROL_NRF_K32SRC_RC=y."
 		if a.SupportsPeripheral {
 			a.Actions = []string{"fixture", "ble", "scan"}
 		} else {
