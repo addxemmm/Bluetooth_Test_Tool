@@ -1,12 +1,29 @@
 # 硬件与适配器指南
 
+## 主动硬件检测与仅外置 USB 模式
+
+- **默认仅使用外置 USB Dongle（`BT_EXTERNAL_ONLY=true`）**：后端通过 sysfs（`/sys/class/bluetooth/hciN/device`）自动判别控制器位置：USB 设备且 `removable=fixed` 或非 USB 总线（PCI/SDIO/UART/ACPI 板载蓝牙）会被归类为 `internal` 并自动忽略（在 `ignored_internal` 中透明展示），避免误占宿主机自带蓝牙；仅 `removable=removable` 等外接控制器参与测试。如需临时包含板载蓝牙，设置 `BT_EXTERNAL_ONLY=false`。
+- **精确区分双模与纯 BLE**：BlueZ D-Bus `Adapter1` 对部分纯 BLE 控制器（如 Zephyr `hci_usb`）也会暴露通用 UUID；后端会结合 `btmgmt info` 的 `supported settings`（`br/edr` / `le` / `advertising`）准确识别每块卡为 `dual`、`ble-only` 或 `bredr-only`，并自动拦截不匹配的测试请求（例如对纯 BLE 卡发起 `br-sdp` 直接返回 `400`）。
+
+## 硬件套装分级方案（L1 / L2 / L3 / L3+）
+
+按「精简到满配」分级配置，方便个人复用或团队分发：
+
+| 档位 | 硬件组成（示例标识/颜色） | 固件要求 | 覆盖能力 |
+| --- | --- | --- | --- |
+| **L1 · 基础版（1 卡）** | 1 × 外置 **USB 双模蓝牙 5.x Dongle**（如 `V5.0` 双模卡；新购推荐 Realtek RTL8761B/BW） | 免刷（出厂标准 HCI 固件） | 测外部设备：扫描、SDP/GATT 识别、全部 8 类 BR/EDR + BLE 用例（串行）、`btmon` HCI 抓包 |
+| **L2 · 标准自闭环版（2 卡，主推）** | L1 + 1 × **nRF52840 Dongle**（如**红色**板子） | **Zephyr `hci_usb`**（枚举为 `2fe3:000b`） | **完整跑通 `Bluetooth_Test_Tool` 全部功能**：双模卡主测，红色 nRF52840 专职承载内置 BLE Fixture 做本机闭环测试 |
+| **L3 · 专业空口抓包版（3 卡）** | L2 + 1 × **第 2 块 nRF52840 Dongle**（如**蓝色** PCA10059） | **Nordic `nRF Sniffer for Bluetooth LE`** | L2 全部能力 + **独立空口 OTA 抓包**（配合 Wireshark 分析重传、空口丢包、连接参数与加密流程） |
+| **L3+ · 完整实验室四件套（4 卡）** | L3 + 1 × **CSR 4.0 USB Dongle** | 免刷（出厂标准 HCI 固件） | L3 全部能力 + **独立 BR/EDR 副卡**（可与 5.x 双模并行测 BR/EDR、兼容性对比或充当临时 BR/EDR 目标） |
+
+> 常见颜色标记建议：用**不同颜色外壳/贴纸**区分角色（例如：**红色** nRF52840 = Zephyr `hci_usb` 控制器；**蓝色** nRF52840 = `nRF Sniffer` 空口抓包），避免插错固件。
+
 ## 适配器角色与独占
 
 - 本工具通过宿主机 BlueZ 使用 **Linux `hciN` 控制器**。同一时间一块适配器只承载一个操作：扫描（`scan`）、识别（`inspect`）或一个测试任务（`br-*` / `l2ping` / `ble-*` / `gatt-audit`）。
 - 独占由后端进程内租约保证（`GET /api/v1/adapters` 中 `busy_by` 显示占用任务）；冲突请求返回 `409`。租约按 `hciN` 字符串匹配，不跨进程/容器协调。
-- 同时接入两块适配器时可为两块分别启动任务（每块仍一次一个任务）；未配置默认适配器时推荐值为首个“已上电且空闲”的控制器，配置了 `BT_DEFAULT_ADAPTER` 且该控制器存在时则优先推荐它，也可手动选择另一块空闲适配器。
-- 识别适配器优先看蓝牙地址、USB VID:PID、HCI 版本与驱动，而非仅看 `hci0`/`hci1` 编号——重启或更换 USB 端口后编号可能变化。可用 `BT_DEFAULT_ADAPTER` 固定默认适配器。
-- `/api/v1/adapters` 的 `default` 取 `BT_DEFAULT_ADAPTER`（若存在），否则取推荐值，列表为空时为 `hci0`；配置的默认适配器存在时，`recommended` 与对应的 `Adapter.recommended=true` 会指向它。未配置时 `recommended` 为首个已上电且空闲适配器（否则列表首个）。
+- 自动角色分配优先把外置 `ble-only`（Zephyr `hci_usb`）分配给 `fixture_host`，把外置 BT 5.x 双模分配给 `primary_br` / `primary_ble`；若显式配置 `BT_DEFAULT_ADAPTER` 且该控制器存在且未被排除，则优先使用它。
+- 识别适配器优先看蓝牙地址、USB VID:PID、HCI 版本与驱动，而非仅看 `hci0`/`hci1` 编号——重启或更换 USB 端口后编号可能变化。
 - 适配器上电：正常扫描时若适配器未上电，helper 会通过 BlueZ 设置 `Powered=true` 并在结果 `powered_on` 标记；测试完成后不自动关闭。BLE 测试要求适配器已上电（`powered=true`），BR 测试要求适配器有本地蓝牙地址。容器不会修改 `Discoverable` / `Pairable` / `rfkill` 状态。
 
 ## 推荐设备与角色
@@ -20,12 +37,26 @@
 
 > 不要把需要 `nRF Connect` 的 `nRF52 Connectivity` 串口固件当作 `hciN` 控制器；刷入 **Zephyr `hci_usb` 固件** 后，nRF52840 Dongle 会被 BlueZ 识别为标准 `hciN` BLE 控制器，可由本工具选择并承载内置 BLE Fixture。本工具自身的抓包证据来自主机—控制器 HCI（`btmon -w capture.btsnoop`），不是独立空口嗅探。
 
+### nRF52840 三种固件区分与刷机要点
+
+| 固件 | USB 表现 | 能否给 `Bluetooth_Test_Tool` 用？ | 刷机/使用要点 |
+| --- | --- | --- | --- |
+| **Zephyr `samples/bluetooth/hci_usb`** | `2fe3:000b`（ZEPHYR），生成标准 `hciN`（纯 BLE） | **可以（推荐）**，用于承载内置 BLE Fixture 或充当第 2 块 BLE 卡 | 按板载复位键进入 DFU Bootloader（红灯呼吸），用 nRF Connect Programmer 或 `nrfutil` 烧录；工具会自动识别为 `ble-only` / `ble-fixture-host` |
+| **Nordic `nRF Sniffer for Bluetooth LE`** | USB 串口（CDC），供 Wireshark extcap 使用 | **不能作为 `hciN`**，仅作独立空口旁路抓包 | 需单独准备第 2 块 nRF52840；抓包结果需在 Wireshark 中查看（工具内置仅支持 `.btsnoop`） |
+| **`nRF52 Connectivity`** | Nordic 串口 API 设备 | **不能使用** | 仅用于 `pc-ble-driver` / nRF Connect 桌面工具，不要刷此固件当测试卡 |
+
+### 采购与物理摆放避坑
+
+- **新购双模主卡**：优先选明确标注 **Realtek RTL8761B / RTL8761BU（BT 5.0）** 或 **RTL8761BW / RTL8851BU（BT 5.3）** 的外置 USB 适配器，Ubuntu 22.04/24.04 内核原生免驱最稳。
+- **避开低价山寨「CSR 5.0 / 5.3」**：电商上十几元标称 CSR 5.x（USB ID 常为 `0a12:0001`）的多为改描述符兼容芯片，批次差异大，不建议作为团队标准采购型号；若仅做 BR/EDR 兼容备用，可选正版 **CSR8510 A10（BT 4.0）**。
+- **USB 2.0 短延长线防干扰**：不要把两块蓝牙 dongle 和 USB 3.0 线缆紧贴插在同一组口上，建议配 20–50 cm USB 2.0 延长线适当拉开天线间距，能显著降低 2.4 GHz 干扰导致的建链超时与丢包。
+
 ### 角色分配建议
 
-- 只有一块双模适配器（如 Realtek 5.3）：所有用例串行执行，测试期间等待任务结束。
-- Realtek 5.3 + CSR 4.0：可让 Realtek 承担 BLE 与通用任务、CSR 承担 BR/EDR 任务，以提高并行度；仍可用另一块继续单任务测试。注意每块适配器一次只能运行一个任务，且两块适配器可能同时被扫描/测速影响空口环境。
-- 目标外设与测试适配器保持合理距离、避免 2.4 GHz 强干扰（WiFi 2.4G、微波炉等）；必要时用 nRF52840 参考外设固件 + 串口日志核对目标侧接收计数。
-- 本实验室典型 USB 组合：CSR 4.0 作为主测适配器（可通过 `BT_DEFAULT_ADAPTER` 固定）；nRF52840（Zephyr `hci_usb`）作为内置 BLE Fixture 承载适配器；CSR 5.x/第二只经典 dongle 或外部授权手机作为 BR/EDR 目标。启动 BR/EDR 目标测试前确认目标处于可连接/可发现状态。
+- 只有一块双模适配器（L1）：所有用例串行执行，测试期间等待任务结束。
+- 双模 5.x + Zephyr nRF52840（L2 主推）：双模卡负责扫描、BR/EDR 与 BLE 主测，nRF52840 专职承载内置 BLE Fixture，插上即用零手动配置。
+- 双模 5.x + Zephyr nRF52840 + Sniffer nRF52840（L3）：边跑测试边用蓝色 Sniffer + Wireshark 记录空口包，交叉核对丢包/重传/加密过程。
+- 四件套（L3+）：多出的 CSR 4.0 用于 BR/EDR 独立副卡或临时 BR/EDR 目标对端。启动 BR/EDR 目标测试前确认目标处于可连接/可发现状态。
 
 ## 内置 BLE Fixture 模式
 

@@ -39,6 +39,21 @@
 | 系统与工具链 | 版本、主机、内核、架构、UID、适配器列表、抓包可用性、Python helper 与 Bleak 状态、11 项外部工具探测（缓存 20 秒）、存储路径 | 并发探测 + 缓存 |
 | 硬件与适配器指南 | CSR 4.0 / 蓝牙 5.0 / nRF52840（Zephyr HCI）角色矩阵、适配器独占规则、USB 直通与宿主机 BlueZ 准备步骤 | 前端静态指南 |
 
+### 8 类有界测试项目分类（是否 DoS）
+
+控制台与 API 对每个测试项目均明确标注了测试类型与是否属于 DoS 压测，避免混淆：
+
+| 测试项目 | 传输层 | 是否 DoS | 分类标签 | 具体作用 |
+| --- | --- | --- | --- | --- |
+| `br-sdp` | BR/EDR | **是（有界 DoS）** | 有界 DoS · 协议负载压测 | 持续向 SDP PSM 1 发合法 `ServiceSearch` 请求（≤20/s，≤400 次），测时延退化/丢响应/断连 |
+| `br-channel` | BR/EDR | **是（有界 DoS）** | 有界 DoS · 信道耗尽压测 | 反复建立/保持/释放 PSM 1 L2CAP 信道（1–10 轮），测连接槽位与资源回收 |
+| `l2ping` | BR/EDR | **否（默认）** / Flood 可选 | 连通性 / 时延探测（可选 Flood 压测） | 默认测链路可达性、RTT 与丢包率；勾选 Flood（`-f`）时可作有界 Echo 洪泛压测 |
+| `ble-read` | BLE | **是（有界 DoS）** | 有界 DoS · 读取负载压测 | 按速率重复读取已确认 GATT 特征（≤20/s，≤400 次），测响应退化 |
+| `ble-cycle` | BLE | **是（有界 DoS）** | 有界 DoS · 连接耗尽压测 | 顺序建立/保持/断开 LE 连接（1–10 轮），测外设重广播与连接槽位回收 |
+| `ble-write-command` | BLE | **是（有界 DoS）** | 有界 DoS · 无响应写洪泛压测 | 仅面向固定 Fixture 高速发 8 字节 `BTDS+seq` 无响应写（≤100 cmd/s）并做同链路探针 |
+| `ble-write` | BLE | **是（有界 DoS）** | 有界写入压测 / 健壮性测试 | 向指定特征发固定载荷（有响应/无响应写，≤100/s，需确认），测写通道抗压 |
+| `gatt-audit` | BLE | **否（非 DoS）** | 只读安全审计（非 DoS） | 不配对枚举 GATT 服务并对可读特征限次只读读取（≤128），排查未授权数据暴露 |
+
 ### 安全评级与发现等级
 
 - 发现（`Finding`）等级：`pass`、`info`、`warn`、`high`。
@@ -71,16 +86,26 @@ flowchart LR
 
 详见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 
-## 硬件与运行要求
+## 硬件套装分级与选型（含固件对照）
 
 - **主机**：x86_64 Linux，Docker 24+ 与 Docker Compose v2；宿主机需运行 `bluetoothd`，适配器未被 `rfkill` 阻塞。容器以 `network_mode: host`、`privileged: true` 运行，挂载 `/run/dbus` 与 `/dev/bus/usb`。
-- **蓝牙硬件**（按角色选择，详见 [docs/HARDWARE.md](docs/HARDWARE.md)）：
+- **默认仅使用外置 USB Dongle（`BT_EXTERNAL_ONLY=true`）**：后端通过 sysfs（USB `removable=fixed` 与非 USB 总线）**自动忽略主机板载/内置蓝牙**，并结合 `btmgmt info` 自动识别每块外接卡是 **双模（`dual`）** 还是 **仅 BLE（`ble-only`）**，进而自动分配主测卡与 Fixture 承载卡、控制各测试项是否可用。
 
-  | 设备 | 角色 | 说明 |
-  | --- | --- | --- |
-  | 通用蓝牙 5.x USB 适配器（双模，外接） | 双模主适配器（推荐） | 默认启用 `BT_EXTERNAL_ONLY=true`，自动忽略主机板载内置蓝牙，仅使用外接 USB Dongle；同时支持 BR/EDR 与 BLE |
-  | CSR 4.0 USB 蓝牙适配器（可选，外接） | BR/EDR 主力 / 备用 | 适合设备发现、SDP 识别、`br-sdp`、`br-channel`、`l2ping`；BLE 支持为尽力而为 |
-  | nRF52840 Dongle（Zephyr `hci_usb` 固件，外接） | BLE Fixture 承载适配器 / BLE 控制器 | 刷 Zephyr `hci_usb` 后被 BlueZ 识别为标准 `hciN`（`2fe3:000b`，BLE only），可承载「BLE Fixture 模式」；仍保持 `nRF52 Connectivity` 串口固件时不能作为 `hciN` 使用 |
+### 推荐硬件套装分级（按需选购 / 拿取）
+
+| 套装档位 | 包含硬件（对应实物颜色/标识） | 刷什么固件 | 能跑哪些功能 |
+| --- | --- | --- | --- |
+| **L1 · 基础版（1 卡）** | 1 × **USB 双模蓝牙 5.x Dongle**（如 `V5.0` 双模卡；新购推荐 Realtek RTL8761B/BW） | 免刷（出厂标准 HCI 固件） | 只测外部目标：扫描、SDP/GATT 识别、全部 8 类 BR/EDR + BLE 用例（串行）+ `btmon` HCI 抓包 |
+| **L2 · 标准自闭环版（2 卡，主推）** | L1 + 1 × **nRF52840 Dongle**（如**红色**板子） | **Zephyr `hci_usb`**（枚举为 `2fe3:000b` 标准 `hciN`，纯 BLE） | **跑满 `Bluetooth_Test_Tool` 全部功能**：双模卡主测，红色 nRF52840 专门承载内置「BLE Fixture 模式」，本机即可闭环压测 `ble-write-command` 等全部 BLE 用例 |
+| **L3 · 专业空口抓包版（3 卡）** | L2 + 1 × **第 2 块 nRF52840 Dongle**（如**蓝色** PCA10059） | **Nordic `nRF Sniffer for Bluetooth LE`** | L2 全部功能 + **独立空口 OTA 抓包**（配合 Wireshark 看丢包、重传、连接参数与配对加密；不作为 `hciN` 接入工具） |
+| **L3+ · 完整实验室四件套（4 卡）** | L3 + 1 × **CSR 4.0 USB Dongle** | 免刷（出厂标准 HCI 固件） | L3 全部功能 + **BR/EDR 独立副卡**（可与 5.x 双模卡并行跑 BR/EDR 任务、老芯片兼容性对比，或临时充当 BR/EDR 被测对端） |
+
+> **nRF52840 固件避坑**：同一块 nRF52840 只能刷一种固件——
+> 1. **Zephyr `hci_usb`**（本工具 Fixture 必刷）：枚举为 `2fe3:000b` 标准 `hciN`（`ble-only`），直接被工具识别。
+> 2. **`nRF Sniffer for Bluetooth LE`**（空口抓包用）：仅出串口给 Wireshark extcap，**不会出现 `hciN`**，需单独一块板子。
+> 3. **`nRF52 Connectivity`**（不要刷）：仅供 nRF Connect 串口 API 使用，本工具无法识别。
+>
+> 详见 [docs/HARDWARE.md](docs/HARDWARE.md)（含选型避坑、刷机要点与 USB 2.0 延长线防干扰建议）。
 
 - **网络模式**：容器共享宿主机网络命名空间（蓝牙适配器与 HCI socket 位于宿主机网络命名空间），默认监听 `0.0.0.0:18081`，与 WiFi Test Tool 默认端口 `18080` 区分。
 - **运行边界**：容器不修改宿主机内核、驱动或 `bluetoothd` 状态；不执行 `rfkill unblock` 或重启 `bluetoothd`；适配器上电由后端在正常扫描时按需完成。
@@ -227,8 +252,9 @@ curl -s -X POST http://127.0.0.1:18081/api/v1/analysis/btsnoop \
 | `BT_RUN_DIR` | `/run/bluetooth-test-tool` | 运行时目录（停止标记文件、上传临时文件等） |
 | `BT_HELPER` | `/opt/bt-helper/bt_helper.py` | Python 辅助脚本路径 |
 | `BT_HELPER_PYTHON` | `/opt/bt-helper/venv/bin/python` | 运行辅助脚本的 Python 解释器（容器内 venv，含 bleak 3.0.2 与系统 python3-dbus） |
-| `BT_ENABLE_CAPTURE` | `true` | 是否在每个负载任务期间启动 `btmon -w capture.btsnoop`；`0/false/no/off` 关闭 |
-| `BT_DEFAULT_ADAPTER` | 空（自动） | 可选默认适配器（如 `hci1` 指定外部 USB 主测适配器）；配置且存在时同时作为推荐默认值，为空时后端按“已上电且空闲优先”推荐，缺省回退 `hci0` |
+| `BT_ENABLE_CAPTURE` | `true` | 是否在每个负载任务期间启动 `btmon -i <adapter> -w capture.btsnoop`；`0/false/no/off` 关闭，无权限/缺工具时自动优雅降级 |
+| `BT_EXTERNAL_ONLY` | `true` | 默认仅使用外接可插拔 USB Dongle，自动忽略主机板载/内置蓝牙控制器（`removable=fixed` 或非 USB 总线）；设 `false` 可包含内置蓝牙 |
+| `BT_DEFAULT_ADAPTER` | 空（自动） | 可选默认适配器（如 `hci1`）；留空时后端自动优先选择外置 BT 5.x 双模卡作为主测卡、外置 BLE-only（Zephyr `hci_usb`）作为 Fixture 承载卡 |
 | `TZ` | `Asia/Shanghai` | 容器时区 |
 | `BT_IMAGE` | `bluetooth-test-tool:0.1.0` | 构建/运行使用的镜像名 |
 | `BT_UBUNTU_IMAGE` / `BT_GO_VERSION` / `BT_NODE_VERSION` | `ubuntu:24.04` / `1.22.12` / `20.19.0` | 构建基础镜像与工具链版本 |
