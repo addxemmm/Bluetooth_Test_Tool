@@ -99,6 +99,53 @@ func (s *Server) handleOTACaptureDownload(w http.ResponseWriter, r *http.Request
 	http.ServeFile(w, r, path)
 }
 
+func (s *Server) handleOTACapturePackets(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	path, err := s.bt.OTACaptureFilePath(id)
+	if err != nil {
+		handleError(w, err)
+		return
+	}
+	q := r.URL.Query()
+	flt := bluetooth.OTAPacketFilter{
+		HideCRCErr: true,
+		Dedup:      true,
+		Category:   q.Get("category"),
+		Query:      q.Get("q"),
+		Limit:      100,
+	}
+	if v := strings.ToLower(strings.TrimSpace(q.Get("hide_crc_err"))); v == "0" || v == "false" {
+		flt.HideCRCErr = false
+	}
+	if v := strings.ToLower(strings.TrimSpace(q.Get("dedup"))); v == "0" || v == "false" {
+		flt.Dedup = false
+	}
+	if v := strings.ToLower(strings.TrimSpace(q.Get("hide_unnamed"))); v == "1" || v == "true" {
+		flt.HideUnnamed = true
+	}
+	if v := strings.TrimSpace(q.Get("min_rssi")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n < 0 {
+			flt.MinRSSI = n
+		}
+	}
+	if v := strings.TrimSpace(q.Get("offset")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+			flt.Offset = n
+		}
+	}
+	if v := strings.TrimSpace(q.Get("limit")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			flt.Limit = n
+		}
+	}
+	res, err := bluetooth.ReadOTACapturePackets(path, id, flt)
+	if err != nil {
+		handleError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
 func (s *Server) handleOTACaptureDelete(w http.ResponseWriter, r *http.Request) {
 	if err := s.bt.DeleteOTACapture(r.PathValue("id")); err != nil {
 		handleError(w, err)

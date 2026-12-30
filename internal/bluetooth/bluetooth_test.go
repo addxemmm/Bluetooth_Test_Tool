@@ -1139,3 +1139,96 @@ func TestSnifferLiveFeedRingAndFiltering(t *testing.T) {
 		t.Fatalf("expected ring capped at %d with last_seq=654, got buffered=%d last_seq=%d", snifferRingLimit, fCap.TotalBuffered, fCap.LastSeq)
 	}
 }
+
+func TestReadOTACapturePacketsDLT272(t *testing.T) {
+	makeAdvFrame := func(flags, ch, rssiNeg byte, addrLE []byte, ad []byte, withS1 bool) []byte {
+		pduBody := append(append([]byte{}, addrLE...), ad...)
+		hdr := []byte{0x02, 0x0A, flags, ch, rssiNeg, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}
+		pdu := []byte{0xD6, 0xBE, 0x89, 0x8E, 0x00, byte(len(pduBody))}
+		if withS1 {
+			pdu = append(pdu, 0x00)
+		}
+		pdu = append(pdu, pduBody...)
+		payload := append(hdr, pdu...)
+		out := make([]byte, 2+3+len(payload))
+		binary.LittleEndian.PutUint16(out[0:2], uint16(len(payload)))
+		out[2] = 3
+		out[3] = 0
+		out[4] = 0
+		out[5] = 0x02 // pkt_id = ADV
+		copy(out[6:], payload[1:])
+		return out
+	}
+	makeDataFrame := func(ch, rssiNeg byte, llid byte, body []byte) []byte {
+		hdr := []byte{0x06, 0x0A, 0x01, ch, rssiNeg, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}
+		pdu := append([]byte{0x11, 0x22, 0x33, 0x44, llid, byte(len(body))}, body...)
+		payload := append(hdr, pdu...)
+		out := make([]byte, 2+3+len(payload))
+		binary.LittleEndian.PutUint16(out[0:2], uint16(len(payload)))
+		out[2] = 3
+		out[5] = 0x06
+		copy(out[6:], payload[1:])
+		return out
+	}
+
+	tmp := filepath.Join(t.TempDir(), "ota-20261230-120000-abcd.pcap")
+	f, err := os.Create(tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// PCAP global header DLT 272
+	_ = binary.Write(f, binary.LittleEndian, struct {
+		Magic   uint32
+		Maj     uint16
+		Min     uint16
+		TZ      int32
+		Sig     uint32
+		SnapLen uint32
+		DLT     uint32
+	}{0xA1B2C3D4, 2, 4, 0, 0, 65535, 272})
+	writeRec := func(sec uint32, raw []byte) {
+		rec := append([]byte{0x00}, raw...)
+		_ = binary.Write(f, binary.LittleEndian, [4]uint32{sec, 1000, uint32(len(rec)), uint32(len(rec))})
+		_, _ = f.Write(rec)
+	}
+
+	addr1 := []byte{0x01, 0xEE, 0xDD, 0xCC, 0xBB, 0xAA} // AA:BB:CC:DD:EE:01
+	adXiaomi := []byte{
+		0x07, 0x09, 'M', 'i', 'B', 'a', 'n', 'd', // Complete Local Name
+		0x03, 0xFF, 0x8F, 0x03, // Xiaomi 0x038F
+	}
+	// Two identical S1-padded ADV_IND in same second (should dedup into repeat=2)
+	writeRec(1767000001, makeAdvFrame(0x01, 37, 55, addr1, adXiaomi, true))
+	writeRec(1767000001, makeAdvFrame(0x01, 37, 56, addr1, adXiaomi, true))
+	// One CRC-error frame
+	writeRec(1767000001, makeAdvFrame(0x00, 38, 90, addr1, nil, false))
+	// One cleartext ATT Write Command (L2CAP len=6, CID=0x0004, op=0x52, h=0x0012, val=DE AD BE)
+	writeRec(1767000002, makeDataFrame(12, 50, 2, []byte{0x06, 0x00, 0x04, 0x00, 0x52, 0x12, 0x00, 0xDE, 0xAD, 0xBE}))
+	// One SMP Pairing Request (L2CAP len=2, CID=0x0006, op=0x01, io=0x03)
+	writeRec(1767000002, makeDataFrame(12, 51, 2, []byte{0x02, 0x00, 0x06, 0x00, 0x01, 0x03}))
+	_ = f.Close()
+
+	res, err := ReadOTACapturePackets(tmp, "ota-20261230-120000-abcd", OTAPacketFilter{HideCRCErr: true, Dedup: true, Limit: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.TotalRawPackets != 5 || res.CRCOK != 4 || res.CRCErr != 1 || res.CollapsedDups != 1 || res.MatchedPackets != 3 || !res.HasMore || len(res.Frames) != 2 {
+		t.Fatalf("unexpected pcap response stats: total=%d ok=%d err=%d dup=%d matched=%d more=%v len=%d",
+			res.TotalRawPackets, res.CRCOK, res.CRCErr, res.CollapsedDups, res.MatchedPackets, res.HasMore, len(res.Frames))
+	}
+	if res.Frames[0].Address != "AA:BB:CC:DD:EE:01" || res.Frames[0].Name != "MiBand" || res.Frames[0].Vendor != "Xiaomi" || res.Frames[0].Repeat != 2 {
+		t.Fatalf("unexpected decoded S1-stripped adv frame: %+v", res.Frames[0])
+	}
+	if res.Frames[1].Protocol != "ATT" || !strings.Contains(res.Frames[1].Summary, "deadbe") {
+		t.Fatalf("unexpected decoded ATT frame: %+v", res.Frames[1])
+	}
+	if len(res.Devices) != 1 || res.Devices[0].Name != "MiBand" || res.Devices[0].Vendor != "Xiaomi" {
+		t.Fatalf("unexpected devices summary: %+v", res.Devices)
+	}
+
+	// Verify key-only filter returns ATT + SMP only.
+	keyRes, err := ReadOTACapturePackets(tmp, "ota-20261230-120000-abcd", OTAPacketFilter{HideCRCErr: true, Category: "key", Limit: 10})
+	if err != nil || len(keyRes.Frames) != 2 || keyRes.Frames[0].Protocol != "ATT" || keyRes.Frames[1].Protocol != "SMP" {
+		t.Fatalf("unexpected key-only result: err=%v frames=%+v", err, keyRes.Frames)
+	}
+}

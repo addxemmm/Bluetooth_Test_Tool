@@ -532,4 +532,12 @@ func TestSnifferAPIEndpoints(t *testing.T) {
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for invalid capture_id, got %d: %s", rec.Code, rec.Body.String())
 	}
+	rec = doJSON(t, h, "GET", "/api/v1/sniffer/captures/bad-id/packets", nil, nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid packets capture id, got %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = doJSON(t, h, "GET", "/api/v1/sniffer/captures/ota-20261230-000000-abcd/packets", nil, nil)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for missing capture packets, got %d: %s", rec.Code, rec.Body.String())
+	}
 }

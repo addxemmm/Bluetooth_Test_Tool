@@ -79,6 +79,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+apiPrefix+"/sniffer/log", s.handleSnifferLog)
 	mux.HandleFunc("GET "+apiPrefix+"/sniffer/feed", s.handleSnifferFeed)
 	mux.HandleFunc("GET "+apiPrefix+"/sniffer/captures", s.handleOTACaptures)
+	mux.HandleFunc("GET "+apiPrefix+"/sniffer/captures/{id}/packets", s.handleOTACapturePackets)
 	mux.HandleFunc("GET "+apiPrefix+"/sniffer/captures/{id}/download", s.handleOTACaptureDownload)
 	mux.HandleFunc("DELETE "+apiPrefix+"/sniffer/captures/{id}", s.handleOTACaptureDelete)
 	mux.HandleFunc("POST "+apiPrefix+"/analysis/ota", s.handleOTAAnalyze)

@@ -143,6 +143,25 @@ const otaError = ref('')
 const otaResult = ref(null)
 const otaSourceLabel = ref('')
 
+// Historical .pcap data viewer state
+const histCaptureId = ref('')
+const histLoading = ref(false)
+const histError = ref('')
+const histData = ref(null)
+const histViewTab = ref('packets') // 'packets' | 'devices'
+const histSelectedFrame = ref(null)
+const histFilters = reactive({
+  hideCrcErr: true,
+  dedup: true,
+  hideUnnamed: false,
+  category: 'all',
+  minRssi: 0,
+  query: '',
+  offset: 0,
+  limit: 100,
+})
+let histSearchTimer = null
+
 const otaForm = reactive({
   mode: 'scan', // 'scan' | 'follow'
   port: '',
@@ -492,6 +511,113 @@ async function uploadAndAnalyzeOta() {
   }
 }
 
+async function loadHistPackets(id = histCaptureId.value, resetOffset = false) {
+  if (!id) return
+  if (resetOffset) histFilters.offset = 0
+  histCaptureId.value = id
+  histLoading.value = true
+  histError.value = ''
+  try {
+    const res = await api.otaCapturePackets(id, {
+      hide_crc_err: histFilters.hideCrcErr,
+      dedup: histFilters.dedup,
+      hide_unnamed: histFilters.hideUnnamed,
+      category: histFilters.category,
+      min_rssi: histFilters.minRssi,
+      q: histFilters.query.trim(),
+      offset: histFilters.offset,
+      limit: histFilters.limit,
+    })
+    histData.value = res
+    histSelectedFrame.value = null
+  } catch (err) {
+    histError.value = err.message || String(err)
+    toastError(err)
+  } finally {
+    histLoading.value = false
+  }
+}
+
+function openHistCapture(id) {
+  histViewTab.value = 'packets'
+  histFilters.offset = 0
+  histSelectedFrame.value = null
+  loadHistPackets(id, true)
+}
+
+function closeHistCapture() {
+  histCaptureId.value = ''
+  histData.value = null
+  histSelectedFrame.value = null
+  histError.value = ''
+}
+
+function histFilterByAddress(addr) {
+  if (!addr) return
+  histFilters.query = addr
+  histViewTab.value = 'packets'
+  loadHistPackets(histCaptureId.value, true)
+}
+
+function exportHistJson() {
+  if (!histData.value) return
+  exportJson(`${histCaptureId.value}-page-${Math.floor(histFilters.offset / histFilters.limit) + 1}.json`, {
+    capture_id: histCaptureId.value,
+    filters: { ...histFilters },
+    total_raw_packets: histData.value.total_raw_packets,
+    matched_packets: histData.value.matched_packets,
+    devices: histData.value.devices,
+    frames: histData.value.frames,
+  })
+  toast(L('已导出当前页 JSON 数据', 'Exported page JSON'))
+}
+
+function exportHistCsv() {
+  if (!histData.value) return
+  const headers = ['seq', 'ts', 'channel', 'rssi', 'crc_ok', 'protocol', 'pdu', 'address', 'peer_address', 'name', 'vendor', 'repeat', 'summary', 'payload_hex']
+  const rows = (histData.value.frames || []).map((f) => [
+    f.seq, f.ts, f.channel, f.rssi, f.crc_ok, f.protocol, f.pdu, f.address, f.peer_address, f.name, f.vendor, f.repeat, f.summary, f.payload_hex,
+  ])
+  exportCsv(`${histCaptureId.value}-page-${Math.floor(histFilters.offset / histFilters.limit) + 1}.csv`, headers, rows)
+  toast(L('已导出当前页 CSV 数据', 'Exported page CSV'))
+}
+
+const histCrcRate = computed(() => {
+  const d = histData.value
+  if (!d) return '—'
+  const total = (Number(d.crc_ok) || 0) + (Number(d.crc_err) || 0)
+  if (!total) return '—'
+  return `${Math.round(((Number(d.crc_ok) || 0) * 1000) / total) / 10}%`
+})
+
+const histPageText = computed(() => {
+  const d = histData.value
+  if (!d || !d.matched_packets) return L('0 条', '0 items')
+  const start = d.offset + 1
+  const end = Math.min(d.offset + (d.frames ? d.frames.length : 0), d.matched_packets)
+  const page = Math.floor(d.offset / d.limit) + 1
+  const pages = Math.max(1, Math.ceil(d.matched_packets / d.limit))
+  return L(`第 ${page} / ${pages} 页 · 显示 ${start}–${end} / 共 ${d.matched_packets} 条`, `Page ${page}/${pages} · ${start}–${end} of ${d.matched_packets}`)
+})
+
+function histRowClasses(f) {
+  return {
+    'live-row-selected': histSelectedFrame.value && histSelectedFrame.value.seq === f.seq,
+    'live-row-smp': f.category === 'smp',
+    'live-row-highlight': f.highlight && f.category !== 'smp',
+    'live-row-crc-err': !f.crc_ok,
+  }
+}
+
+watch(() => [histFilters.hideCrcErr, histFilters.dedup, histFilters.hideUnnamed, histFilters.category, histFilters.minRssi, histFilters.limit], () => {
+  if (histCaptureId.value) loadHistPackets(histCaptureId.value, true)
+})
+watch(() => histFilters.query, () => {
+  if (!histCaptureId.value) return
+  if (histSearchTimer) clearTimeout(histSearchTimer)
+  histSearchTimer = setTimeout(() => loadHistPackets(histCaptureId.value, true), 200)
+})
+
 async function removeOtaCapture(id) {
   try {
     await api.deleteOtaCapture(id)
@@ -499,6 +625,9 @@ async function removeOtaCapture(id) {
     if (otaSourceLabel.value === `${id}.pcap`) {
       otaResult.value = null
       otaSourceLabel.value = ''
+    }
+    if (histCaptureId.value === id) {
+      closeHistCapture()
     }
     toast(L('已删除空口抓包文件', 'Deleted OTA capture'))
   } catch (err) {
@@ -554,6 +683,10 @@ function stopSnifferPolling() {
   if (filterResetTimer) {
     clearTimeout(filterResetTimer)
     filterResetTimer = null
+  }
+  if (histSearchTimer) {
+    clearTimeout(histSearchTimer)
+    histSearchTimer = null
   }
 }
 
@@ -937,7 +1070,7 @@ onUnmounted(stopSnifferPolling)
               </tr>
             </thead>
             <tbody>
-              <tr v-for="c in otaCaptures" :key="c.id">
+              <tr v-for="c in otaCaptures" :key="c.id" :class="{ 'live-row-selected': histCaptureId === c.id }">
                 <td>
                   <span class="table-primary mono">{{ c.id }}</span>
                   <span v-if="c.port" class="table-secondary mono">{{ c.port }}</span>
@@ -952,7 +1085,8 @@ onUnmounted(stopSnifferPolling)
                 <td class="small mono">{{ formatBytes(c.bytes) }}</td>
                 <td class="table-actions">
                   <div class="row gap-sm">
-                    <button class="button primary tiny" type="button" :disabled="otaAnalyzing || !tsharkAvailable" @click="analyzeOtaById(c.id)">{{ L('深度分析', 'Analyze') }}</button>
+                    <button class="button primary tiny" type="button" :disabled="histLoading && histCaptureId === c.id" @click="openHistCapture(c.id)">{{ L('查看数据', 'Browse data') }}</button>
+                    <button class="button secondary tiny" type="button" :disabled="otaAnalyzing || !tsharkAvailable" @click="analyzeOtaById(c.id)">{{ L('深度分析', 'Analyze') }}</button>
                     <a class="button secondary tiny" :href="api.otaCaptureDownloadUrl(c.id)" download>{{ L('下载', 'Download') }}</a>
                     <button class="button secondary tiny" type="button" @click="removeOtaCapture(c.id)">{{ L('删除', 'Delete') }}</button>
                   </div>
@@ -985,6 +1119,226 @@ onUnmounted(stopSnifferPolling)
           <strong>{{ L('空口分析失败', 'OTA analysis failed') }}</strong>
           <p class="mono small mono-wrap">{{ otaError }}</p>
         </div>
+      </div>
+
+      <div v-if="histCaptureId" class="card card-pad mb">
+        <div class="card-head">
+          <div>
+            <h2>{{ L('历史抓包数据浏览与清洗', 'Historical Capture Data Viewer') }}</h2>
+            <p class="mono small">{{ histCaptureId }}.pcap<template v-if="histData"> · {{ formatBytes(histData.bytes) }}</template></p>
+          </div>
+          <div class="row gap-sm">
+            <button class="button secondary tiny" type="button" :disabled="otaAnalyzing || !tsharkAvailable" @click="analyzeOtaById(histCaptureId)">
+              <AppIcon :name="otaAnalyzing ? 'spinner' : 'capture'" :size="12" />{{ L('运行 tshark 深度分析', 'Run tshark analysis') }}
+            </button>
+            <button class="button secondary tiny" type="button" @click="closeHistCapture">{{ L('关闭', 'Close') }}</button>
+          </div>
+        </div>
+
+        <div v-if="histError" class="error-panel mb">
+          <strong>{{ L('读取历史抓包失败', 'Failed to read capture packets') }}</strong>
+          <p class="mono small mono-wrap">{{ histError }}</p>
+        </div>
+
+        <template v-if="histData">
+          <div class="metric-grid five compact mb">
+            <div class="card metric">
+              <p class="metric-label">{{ L('原始总帧数', 'Raw packets') }}</p>
+              <span class="metric-value">{{ histData.total_raw_packets }}</span>
+            </div>
+            <div class="card metric">
+              <p class="metric-label">{{ L('CRC 通过率', 'CRC pass rate') }}</p>
+              <span class="metric-value">{{ histCrcRate }}</span>
+              <small>OK {{ histData.crc_ok }} · Err {{ histData.crc_err }}</small>
+            </div>
+            <div class="card metric">
+              <p class="metric-label">{{ L('折叠重复帧', 'Collapsed dups') }}</p>
+              <span class="metric-value">{{ histData.collapsed_dups }}</span>
+            </div>
+            <div class="card metric">
+              <p class="metric-label">{{ L('筛选命中帧', 'Matched frames') }}</p>
+              <span class="metric-value">{{ histData.matched_packets }}</span>
+            </div>
+            <div class="card metric">
+              <p class="metric-label">{{ L('汇总设备数', 'Devices') }}</p>
+              <span class="metric-value">{{ (histData.devices && histData.devices.length) || 0 }}</span>
+            </div>
+          </div>
+
+          <div class="live-filter-bar">
+            <label class="live-filter-toggle" :class="{ active: histFilters.hideCrcErr }">
+              <input v-model="histFilters.hideCrcErr" type="checkbox" />
+              <span>{{ L('剔除 CRC 错包', 'Hide CRC err') }}</span>
+            </label>
+            <label class="live-filter-toggle" :class="{ active: histFilters.dedup }">
+              <input v-model="histFilters.dedup" type="checkbox" />
+              <span>{{ L('折叠重复广播', 'Dedup beacons') }}</span>
+            </label>
+            <label class="live-filter-toggle" :class="{ active: histFilters.hideUnnamed }">
+              <input v-model="histFilters.hideUnnamed" type="checkbox" />
+              <span>{{ L('仅看有名称/厂商', 'Named/vendor only') }}</span>
+            </label>
+            <select v-model="histFilters.category" class="inline-select">
+              <option value="all">{{ L('全部协议帧', 'All frames') }}</option>
+              <option value="key">{{ L('仅看关键帧 (CONN/ATT/SMP)', 'Key frames only') }}</option>
+              <option value="connectable">{{ L('可连接设备 (ADV_IND/SCAN_RSP)', 'Connectable adv') }}</option>
+              <option value="att">{{ L('仅 ATT 操作', 'ATT only') }}</option>
+              <option value="smp">{{ L('仅 SMP 配对', 'SMP only') }}</option>
+              <option value="conn">{{ L('仅 CONNECT_IND', 'CONNECT_IND only') }}</option>
+              <option value="adv">{{ L('仅广播帧', 'Adv only') }}</option>
+            </select>
+            <select v-model.number="histFilters.minRssi" class="inline-select">
+              <option :value="0">{{ L('全部信号强度', 'Any RSSI') }}</option>
+              <option :value="-60">{{ L('近场 ≥ -60 dBm', 'Near ≥ -60 dBm') }}</option>
+              <option :value="-75">{{ L('中近 ≥ -75 dBm', 'Mid ≥ -75 dBm') }}</option>
+              <option :value="-85">{{ L('常规 ≥ -85 dBm', '≥ -85 dBm') }}</option>
+            </select>
+            <input
+              v-model="histFilters.query"
+              class="search-input"
+              :placeholder="L('过滤 MAC / 设备名 / 厂商 / ATT / 载荷...', 'Filter MAC / name / vendor / hex...')"
+            />
+            <div class="choice-group">
+              <button class="choice" :class="{ active: histViewTab === 'packets' }" type="button" @click="histViewTab = 'packets'">{{ L('报文列表', 'Packets') }}</button>
+              <button class="choice" :class="{ active: histViewTab === 'devices' }" type="button" @click="histViewTab = 'devices'">{{ L('设备汇总', 'Devices') }}</button>
+            </div>
+            <button class="button secondary tiny" type="button" :disabled="!histData.frames || !histData.frames.length" @click="exportHistJson">JSON</button>
+            <button class="button secondary tiny" type="button" :disabled="!histData.frames || !histData.frames.length" @click="exportHistCsv">CSV</button>
+          </div>
+
+          <template v-if="histViewTab === 'packets'">
+            <div v-if="histLoading" class="empty compact">{{ L('正在解析历史抓包...', 'Parsing capture...') }}</div>
+            <div v-else-if="histData.frames && histData.frames.length" class="live-feed-wrap">
+              <table class="live-feed-table">
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>{{ L('时间', 'Time') }}</th>
+                    <th>CH</th>
+                    <th>RSSI</th>
+                    <th>{{ L('设备 / MAC', 'Device / MAC') }}</th>
+                    <th>{{ L('协议 / PDU', 'Proto / PDU') }}</th>
+                    <th>{{ L('清洗后摘要', 'Cleaned summary') }}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr
+                    v-for="f in histData.frames"
+                    :key="f.seq"
+                    :class="histRowClasses(f)"
+                    @click="histSelectedFrame = f"
+                  >
+                    <td class="mono small muted">{{ f.seq }}</td>
+                    <td class="mono small">{{ fmtShortTime(f.ts) }}</td>
+                    <td class="mono small">{{ f.channel }}</td>
+                    <td class="mono small">{{ f.rssi }}</td>
+                    <td class="small">
+                      <span class="mono">{{ f.address || '—' }}</span>
+                      <span v-if="f.name" class="ml"><strong>{{ f.name }}</strong></span>
+                      <span v-else-if="f.vendor" class="chip ml">{{ f.vendor }}</span>
+                    </td>
+                    <td class="small">
+                      <span class="badge" :class="liveProtocolClass(f)">{{ f.protocol }}</span>
+                      <span v-if="!f.crc_ok" class="badge danger ml">CRC</span>
+                    </td>
+                    <td class="small mono live-summary-cell" :title="f.summary">
+                      <span>{{ f.summary }}</span>
+                      <span v-if="f.repeat > 1" class="chip ml">×{{ f.repeat }}</span>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div v-else class="empty compact">{{ L('当前过滤条件下暂无匹配报文。', 'No packets match the current filters.') }}</div>
+
+            <div class="row between mt-sm">
+              <span class="small muted">{{ histPageText }}</span>
+              <div class="row gap-sm">
+                <select v-model.number="histFilters.limit" class="inline-select">
+                  <option :value="50">50 / {{ L('页', 'page') }}</option>
+                  <option :value="100">100 / {{ L('页', 'page') }}</option>
+                  <option :value="200">200 / {{ L('页', 'page') }}</option>
+                </select>
+                <button
+                  class="button secondary tiny"
+                  type="button"
+                  :disabled="histLoading || histFilters.offset <= 0"
+                  @click="loadHistPackets(histCaptureId, false, histFilters.offset = Math.max(0, histFilters.offset - histFilters.limit))"
+                >{{ L('上一页', 'Prev') }}</button>
+                <button
+                  class="button secondary tiny"
+                  type="button"
+                  :disabled="histLoading || !histData.has_more"
+                  @click="loadHistPackets(histCaptureId, false, histFilters.offset += histFilters.limit)"
+                >{{ L('下一页', 'Next') }}</button>
+              </div>
+            </div>
+
+            <div v-if="histSelectedFrame" class="live-detail-panel">
+              <div class="row between">
+                <div class="row gap-sm">
+                  <strong class="mono">#{{ histSelectedFrame.seq }}</strong>
+                  <span class="badge" :class="liveProtocolClass(histSelectedFrame)">{{ histSelectedFrame.protocol }}</span>
+                  <span class="mono small">{{ histSelectedFrame.pdu }}</span>
+                  <span v-if="!histSelectedFrame.crc_ok" class="badge danger">CRC Error</span>
+                </div>
+                <div class="row gap-sm">
+                  <button v-if="histSelectedFrame.address" class="button secondary tiny" type="button" @click="histFilterByAddress(histSelectedFrame.address)">{{ L('只看此 MAC', 'Filter MAC') }}</button>
+                  <button v-if="histSelectedFrame.address" class="button secondary tiny" type="button" @click="followAdvertiser({ address: histSelectedFrame.address, name: histSelectedFrame.name })">{{ L('跟踪此设备', 'Follow') }}</button>
+                  <button class="button secondary tiny" type="button" @click="histSelectedFrame = null">{{ L('关闭', 'Close') }}</button>
+                </div>
+              </div>
+              <dl class="live-detail-grid">
+                <div class="live-detail-item"><dt>{{ L('源 / 广播地址', 'Address') }}</dt><dd class="mono">{{ histSelectedFrame.address || '—' }}</dd></div>
+                <div v-if="histSelectedFrame.peer_address" class="live-detail-item"><dt>{{ L('对端地址', 'Peer address') }}</dt><dd class="mono">{{ histSelectedFrame.peer_address }}</dd></div>
+                <div class="live-detail-item"><dt>{{ L('设备名 / 厂商', 'Name / Vendor') }}</dt><dd>{{ histSelectedFrame.name || histSelectedFrame.vendor || '—' }}</dd></div>
+                <div class="live-detail-item"><dt>{{ L('信道 / PHY / RSSI', 'Channel / PHY / RSSI') }}</dt><dd class="mono">Ch {{ histSelectedFrame.channel }} · {{ histSelectedFrame.phy || '1M' }} · {{ histSelectedFrame.rssi }} dBm</dd></div>
+                <div class="live-detail-item"><dt>{{ L('折叠次数', 'Collapsed repeat') }}</dt><dd class="mono">×{{ histSelectedFrame.repeat || 1 }}</dd></div>
+              </dl>
+              <p v-if="histSelectedFrame.payload_hex" class="small muted mb-0"><strong>Hex:</strong></p>
+              <pre v-if="histSelectedFrame.payload_hex" class="hex-box">{{ formatHexSpaced(histSelectedFrame.payload_hex) }}</pre>
+              <p v-if="histSelectedFrame.payload_ascii" class="small muted mt-sm mb-0"><strong>ASCII:</strong> <span class="mono">{{ histSelectedFrame.payload_ascii }}</span></p>
+            </div>
+          </template>
+
+          <template v-else>
+            <div v-if="histData.devices && histData.devices.length" class="live-feed-wrap">
+              <table class="live-feed-table">
+                <thead>
+                  <tr>
+                    <th>MAC</th>
+                    <th>{{ L('设备名', 'Name') }}</th>
+                    <th>{{ L('厂商', 'Vendor') }}</th>
+                    <th>RSSI</th>
+                    <th>{{ L('信道', 'Channels') }}</th>
+                    <th>{{ L('最近 PDU', 'Last PDU') }}</th>
+                    <th>{{ L('帧数', 'Packets') }}</th>
+                    <th class="table-actions">{{ L('操作', 'Actions') }}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="d in histData.devices" :key="d.address">
+                    <td class="mono small">{{ d.address }}</td>
+                    <td class="small"><strong>{{ d.name || '—' }}</strong></td>
+                    <td class="small"><span v-if="d.vendor" class="chip">{{ d.vendor }}</span><span v-else class="muted">—</span></td>
+                    <td class="mono small">{{ d.min_rssi === d.max_rssi ? `${d.max_rssi} dBm` : `${d.min_rssi}..${d.max_rssi} dBm` }}</td>
+                    <td class="mono small">{{ (d.channels || []).join(', ') || '—' }}</td>
+                    <td class="small"><span class="badge" :class="d.connectable ? 'info' : 'neutral'">{{ d.last_pdu || '—' }}</span></td>
+                    <td class="mono small">{{ d.packets }}</td>
+                    <td class="table-actions">
+                      <div class="row gap-sm">
+                        <button class="button secondary tiny" type="button" @click="histFilterByAddress(d.address)">{{ L('过滤', 'Filter') }}</button>
+                        <button class="button secondary tiny" type="button" @click="setAdvertiserAsTestTarget(d)">{{ L('设为目标', 'Target') }}</button>
+                        <button class="button secondary tiny" type="button" @click="followAdvertiser(d)">{{ L('跟踪', 'Follow') }}</button>
+                      </div>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div v-else class="empty compact">{{ L('当前过滤条件下暂无设备记录。', 'No devices match filters.') }}</div>
+          </template>
+        </template>
       </div>
 
       <template v-if="otaResult">

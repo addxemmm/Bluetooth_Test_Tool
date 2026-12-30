@@ -80,6 +80,7 @@
 | GET | `/api/v1/sniffer/log` | 获取空口 Sniffer 日志尾部 |
 | GET | `/api/v1/sniffer/feed` | 增量获取实时解码并清洗后的空口报文流与活跃设备雷达（支持 `after`、`hide_crc_err`、`min_rssi`、`category`、`hide_unnamed`、`q`、`limit`） |
 | GET | `/api/v1/sniffer/captures` | 列出已保存的 `ota-*.pcap` 空口抓包文件 |
+| GET | `/api/v1/sniffer/captures/{id}/packets` | 纯 Go 快速解析并分页浏览历史 `.pcap`（DLT 272）清洗后报文与设备汇总（支持 `hide_crc_err`、`dedup`、`min_rssi`、`category`、`hide_unnamed`、`q`、`offset`、`limit`） |
 | GET | `/api/v1/sniffer/captures/{id}/download` | 下载 `.pcap`（`LINKTYPE_NORDIC_BLE = 272`） |
 | DELETE | `/api/v1/sniffer/captures/{id}` | 删除指定空口抓包（运行中拒绝 `409`） |
 | POST | `/api/v1/analysis/ota` | 调用 `tshark` 深度分析已保存或上传的 `.pcap` / `.pcapng` 空口抓包（输出信道/PDU/协议/ATT/SMP 统计、广播设备表与安全发现） |

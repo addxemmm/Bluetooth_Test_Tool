@@ -87,6 +87,22 @@ export const api = {
     return request(qStr ? `/sniffer/feed?${qStr}` : '/sniffer/feed')
   },
   otaCaptures: () => request('/sniffer/captures'),
+  otaCapturePackets: (id, params = {}) => {
+    const qs = new URLSearchParams()
+    if (params.hide_crc_err === false) qs.set('hide_crc_err', '0')
+    else if (params.hide_crc_err === true) qs.set('hide_crc_err', '1')
+    if (params.dedup === false) qs.set('dedup', '0')
+    else if (params.dedup === true) qs.set('dedup', '1')
+    if (params.min_rssi != null && Number(params.min_rssi) < 0) qs.set('min_rssi', String(params.min_rssi))
+    if (params.category && params.category !== 'all') qs.set('category', params.category)
+    if (params.hide_unnamed) qs.set('hide_unnamed', '1')
+    if (params.q) qs.set('q', params.q)
+    if (params.offset != null) qs.set('offset', String(params.offset))
+    if (params.limit != null) qs.set('limit', String(params.limit))
+    const qStr = qs.toString()
+    const basePath = `/sniffer/captures/${encodeURIComponent(id)}/packets`
+    return request(qStr ? `${basePath}?${qStr}` : basePath)
+  },
   otaCaptureDownloadUrl: (id) => `${BASE}/sniffer/captures/${encodeURIComponent(id)}/download`,
   deleteOtaCapture: (id) => request(`/sniffer/captures/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   analyzeOtaCapture: (captureId) => request('/analysis/ota', { method: 'POST', body: { capture_id: captureId } }),
