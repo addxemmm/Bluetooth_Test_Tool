@@ -32,7 +32,7 @@ services:
         BT_PIP_INDEX_URL: ${BT_PIP_INDEX_URL:-https://pypi.org/simple}
         OCI_VERSION: ${BT_VERSION:-0.1.0}
         OCI_REVISION: ${BT_REVISION:-unknown}
-        OCI_SOURCE: ${BT_SOURCE:-https://github.com/addxemmm/bluetooth-test-tool}
+        OCI_SOURCE: ${BT_SOURCE:-https://github.com/addxemmm/Bluetooth_Test_Tool}
     image: ${BT_IMAGE:-bluetooth-test-tool:0.1.0}
     container_name: bluetooth-test-tool
     network_mode: host

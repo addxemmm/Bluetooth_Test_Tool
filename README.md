@@ -1,7 +1,7 @@
 # Bluetooth Test Tool
 
-[![CI](https://github.com/addxemmm/bluetooth-test-tool/actions/workflows/ci.yml/badge.svg)](https://github.com/addxemmm/bluetooth-test-tool/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/Release-v0.1.0-0c8a67.svg)](https://github.com/addxemmm/bluetooth-test-tool/releases/tag/v0.1.0)
+[![CI](https://github.com/addxemmm/Bluetooth_Test_Tool/actions/workflows/ci.yml/badge.svg)](https://github.com/addxemmm/Bluetooth_Test_Tool/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/badge/Release-v0.1.0-0c8a67.svg)](https://github.com/addxemmm/Bluetooth_Test_Tool/releases/tag/v0.1.0)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Go](https://img.shields.io/badge/Go-1.22%2B-00ADD8.svg)](go.mod)
 [![Vue](https://img.shields.io/badge/Vue-3-42b883.svg)](web/package.json)
@@ -90,8 +90,8 @@ flowchart LR
 ### 方式一：一键安装（推荐）
 
 ```bash
-git clone https://github.com/addxemmm/bluetooth-test-tool.git
-cd bluetooth-test-tool
+git clone https://github.com/addxemmm/Bluetooth_Test_Tool.git
+cd Bluetooth_Test_Tool
 
 # 默认官方源构建并启动，随后执行只读冒烟验证
 bash scripts/install.sh
@@ -105,8 +105,8 @@ bash scripts/install.sh --mirror cn --port 18081 --token "<strong-random-token>"
 ### 方式二：Docker Compose 手动部署
 
 ```bash
-git clone https://github.com/addxemmm/bluetooth-test-tool.git
-cd bluetooth-test-tool
+git clone https://github.com/addxemmm/Bluetooth_Test_Tool.git
+cd Bluetooth_Test_Tool
 
 # 可选：复制配置模板并按需修改
 cp .env.example .env

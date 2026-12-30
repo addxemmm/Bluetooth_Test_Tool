@@ -19,7 +19,7 @@ ARG BT_NPM_REGISTRY=https://registry.npmjs.org
 ARG BT_PIP_INDEX_URL=https://pypi.org/simple
 ARG OCI_VERSION=0.1.0
 ARG OCI_REVISION=unknown
-ARG OCI_SOURCE=https://github.com/addxemmm/bluetooth-test-tool
+ARG OCI_SOURCE=https://github.com/addxemmm/Bluetooth_Test_Tool
 
 # ---------- stage 1: Vue frontend ----------
 FROM ${BT_UBUNTU_IMAGE} AS web-builder
